@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::Path;
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 const NOVICE_MAX_EP: u32 = 30;
 const STARTER_ITEMS: [[[u32; 5]; 2]; 3] = [
     [
@@ -102,6 +102,252 @@ pub struct PersistedItem {
     pub count: u16,
     pub durability: u32,
     pub identified: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SyntheticQuestStatus {
+    None = 0,
+    Open = 1,
+    Completed = 2,
+    Rewarded = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyntheticQuestRecord {
+    pub quest_id: u32,
+    pub status: SyntheticQuestStatus,
+    pub progress: u8,
+    pub reward_claimed: bool,
+}
+
+impl Store {
+    /// Reads persisted state for a synthetic technical-test quest owned by `account_id`.
+    /// Missing rows return `None / 0 / false`.
+    pub fn synthetic_quest(
+        &self,
+        account_id: u32,
+        character_id: u32,
+        quest_id: u32,
+    ) -> io::Result<SyntheticQuestRecord> {
+        if account_id == 0 || character_id == 0 || quest_id == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "synthetic quest lookup IDs must be nonzero",
+            ));
+        }
+        let owned: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM character WHERE account_id=?1 AND id=?2)",
+                (account_id, character_id),
+                |r| r.get(0),
+            )
+            .map_err(sql_error)?;
+        if !owned {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "character does not exist for account",
+            ));
+        }
+        let row = self
+            .connection
+            .query_row(
+                "SELECT status,progress,reward_claimed,typeof(status),typeof(progress),typeof(reward_claimed)
+                 FROM character_synthetic_quest WHERE character_id=?1 AND quest_id=?2",
+                (character_id, quest_id),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| synthetic_quest_error())?;
+        match row {
+            None => Ok(SyntheticQuestRecord {
+                quest_id,
+                status: SyntheticQuestStatus::None,
+                progress: 0,
+                reward_claimed: false,
+            }),
+            Some((s, p, c, ts, tp, tc)) => {
+                if ts != "integer" || tp != "integer" || tc != "integer" {
+                    return Err(synthetic_quest_error());
+                }
+                let status = match (s, p, c) {
+                    (0, 0, 0) => SyntheticQuestStatus::None,
+                    (1, 0, 0) => SyntheticQuestStatus::Open,
+                    (2, 1, 0) => SyntheticQuestStatus::Completed,
+                    (3, 1, 1) => SyntheticQuestStatus::Rewarded,
+                    _ => return Err(synthetic_quest_error()),
+                };
+                Ok(SyntheticQuestRecord {
+                    quest_id,
+                    status,
+                    progress: p as u8,
+                    reward_claimed: c == 1,
+                })
+            }
+        }
+    }
+
+    /// Transitions a synthetic technical-test quest from `None` to `Open`.
+    pub fn accept_synthetic_quest(
+        &mut self,
+        account_id: u32,
+        character_id: u32,
+        quest_id: u32,
+    ) -> io::Result<SyntheticQuestRecord> {
+        let current = self.synthetic_quest(account_id, character_id, quest_id)?;
+        if current.status != SyntheticQuestStatus::None {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "synthetic quest is already accepted or completed",
+            ));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        tx.execute(
+            "INSERT INTO character_synthetic_quest(character_id,quest_id,status,progress,reward_claimed)
+             VALUES(?1,?2,1,0,0)
+             ON CONFLICT(character_id,quest_id) DO UPDATE SET status=1,progress=0,reward_claimed=0
+             WHERE status=0 AND progress=0 AND reward_claimed=0",
+            (character_id, quest_id),
+        )
+        .map_err(sql_error)?;
+        if tx.changes() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "synthetic quest is already accepted or completed",
+            ));
+        }
+        validate_synthetic_quest_rows(&tx)?;
+        tx.commit().map_err(sql_error)?;
+        Ok(SyntheticQuestRecord {
+            quest_id,
+            status: SyntheticQuestStatus::Open,
+            progress: 0,
+            reward_claimed: false,
+        })
+    }
+
+    /// Transitions a synthetic technical-test quest from `Open (0/1)` to `Completed (1/1)`.
+    pub fn complete_synthetic_quest_objective(
+        &mut self,
+        account_id: u32,
+        character_id: u32,
+        quest_id: u32,
+    ) -> io::Result<SyntheticQuestRecord> {
+        let current = self.synthetic_quest(account_id, character_id, quest_id)?;
+        if current.status != SyntheticQuestStatus::Open {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "synthetic quest is not open",
+            ));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        tx.execute(
+            "UPDATE character_synthetic_quest SET status=2,progress=1
+             WHERE character_id=?1 AND quest_id=?2 AND status=1 AND progress=0 AND reward_claimed=0",
+            (character_id, quest_id),
+        )
+        .map_err(sql_error)?;
+        if tx.changes() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "synthetic quest is not open",
+            ));
+        }
+        validate_synthetic_quest_rows(&tx)?;
+        tx.commit().map_err(sql_error)?;
+        Ok(SyntheticQuestRecord {
+            quest_id,
+            status: SyntheticQuestStatus::Completed,
+            progress: 1,
+            reward_claimed: false,
+        })
+    }
+
+    /// Atomically marks a completed synthetic technical-test quest `Rewarded` and
+    /// awards `gold_award` exactly once, returning the new gold total.
+    pub fn claim_synthetic_quest_reward(
+        &mut self,
+        account_id: u32,
+        character_id: u32,
+        quest_id: u32,
+        gold_award: u32,
+    ) -> io::Result<u32> {
+        let current = self.synthetic_quest(account_id, character_id, quest_id)?;
+        match current.status {
+            SyntheticQuestStatus::Rewarded => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "synthetic quest reward already claimed",
+                ));
+            }
+            SyntheticQuestStatus::Completed => {}
+            SyntheticQuestStatus::None | SyntheticQuestStatus::Open => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "synthetic quest is not ready to turn in",
+                ));
+            }
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        validate_gold_rows(&tx)?;
+        validate_synthetic_quest_rows(&tx)?;
+        let current_gold: i64 = tx
+            .query_row(
+                "SELECT gold FROM character_gold WHERE character_id=?1",
+                [character_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| gold_error())?
+            .unwrap_or(0);
+        let new_gold = current_gold
+            .checked_add(i64::from(gold_award))
+            .filter(|g| (0..=99_999_999).contains(g))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "gold reward exceeds cap")
+            })?;
+        tx.execute(
+            "UPDATE character_synthetic_quest SET status=3,reward_claimed=1
+             WHERE character_id=?1 AND quest_id=?2 AND status=2 AND progress=1 AND reward_claimed=0",
+            (character_id, quest_id),
+        )
+        .map_err(sql_error)?;
+        if tx.changes() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "synthetic quest reward already claimed",
+            ));
+        }
+        tx.execute(
+            "INSERT INTO character_gold(character_id,gold) VALUES(?1,?2)
+             ON CONFLICT(character_id) DO UPDATE SET gold=excluded.gold",
+            (character_id, new_gold),
+        )
+        .map_err(sql_error)?;
+        validate_gold_rows(&tx)?;
+        validate_synthetic_quest_rows(&tx)?;
+        tx.commit().map_err(sql_error)?;
+        Ok(new_gold as u32)
+    }
 }
 
 /// Consistent read-only view of an owned character and any persisted v4–v10 rows.
@@ -283,6 +529,7 @@ impl Store {
                     // Validated before the additive v9 migration below.
                 }
                 9 => {}
+                10 => {}
                 SCHEMA_VERSION => {}
                 _ => {
                     return Err(io::Error::new(
@@ -305,10 +552,16 @@ impl Store {
                 validate_reward_context_rows(&transaction)?;
                 migrate_v9_to_v10(&transaction)?;
             }
+            if version < 11 {
+                validate_schema(&transaction)?;
+                validate_reward_inventory_rows(&transaction)?;
+                migrate_v10_to_v11(&transaction)?;
+            }
             validate_schema(&transaction)?;
             validate_gold_rows(&transaction)?;
             validate_reward_context_rows(&transaction)?;
             validate_reward_inventory_rows(&transaction)?;
+            validate_synthetic_quest_rows(&transaction)?;
         }
         transaction.commit().map_err(sql_error)?;
         Ok(Self { connection })
@@ -1383,6 +1636,7 @@ fn create_schema(transaction: &Transaction<'_>) -> io::Result<()> {
     migrate_v7_to_v8(transaction)?;
     migrate_v8_to_v9(transaction)?;
     migrate_v9_to_v10(transaction)?;
+    migrate_v10_to_v11(transaction)?;
     transaction
         .execute(
             "INSERT INTO account (id, username, password_token) VALUES (?1, ?2, ?3)",
@@ -1816,6 +2070,85 @@ fn migrate_v9_to_v10(transaction: &Transaction<'_>) -> io::Result<()> {
     transaction
         .pragma_update(None, "user_version", 10)
         .map_err(sql_error)
+}
+
+fn migrate_v10_to_v11(transaction: &Transaction<'_>) -> io::Result<()> {
+    transaction
+        .execute_batch(
+            "CREATE TABLE character_synthetic_quest (
+                character_id INTEGER NOT NULL REFERENCES character(id) ON DELETE CASCADE,
+                quest_id INTEGER NOT NULL CHECK(quest_id BETWEEN 1 AND 4294967295),
+                status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 3),
+                progress INTEGER NOT NULL CHECK(progress BETWEEN 0 AND 1),
+                reward_claimed INTEGER NOT NULL CHECK(reward_claimed IN (0, 1)),
+                PRIMARY KEY(character_id, quest_id),
+                CHECK(
+                    (status = 0 AND progress = 0 AND reward_claimed = 0) OR
+                    (status = 1 AND progress = 0 AND reward_claimed = 0) OR
+                    (status = 2 AND progress = 1 AND reward_claimed = 0) OR
+                    (status = 3 AND progress = 1 AND reward_claimed = 1)
+                )
+            );",
+        )
+        .map_err(sql_error)?;
+    transaction
+        .pragma_update(None, "user_version", 11)
+        .map_err(sql_error)
+}
+
+fn synthetic_quest_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "saved synthetic quest state is invalid",
+    )
+}
+
+fn validate_synthetic_quest_rows(transaction: &Transaction<'_>) -> io::Result<()> {
+    transaction
+        .prepare(
+            "SELECT character_id,quest_id,status,progress,reward_claimed FROM character_synthetic_quest LIMIT 0",
+        )
+        .map_err(|_| synthetic_quest_error())?;
+    let mut stmt = transaction
+        .prepare(
+            "SELECT q.character_id,q.quest_id,q.status,q.progress,q.reward_claimed,
+                    typeof(q.character_id),typeof(q.quest_id),typeof(q.status),
+                    typeof(q.progress),typeof(q.reward_claimed),c.id
+             FROM character_synthetic_quest q
+             LEFT JOIN character c ON c.id=q.character_id",
+        )
+        .map_err(|_| synthetic_quest_error())?;
+    let mut rows = stmt.query([]).map_err(|_| synthetic_quest_error())?;
+    while let Some(row) = rows.next().map_err(|_| synthetic_quest_error())? {
+        for idx in 5..=9 {
+            if row.get::<_, String>(idx).ok().as_deref() != Some("integer") {
+                return Err(synthetic_quest_error());
+            }
+        }
+        if row
+            .get::<_, Option<i64>>(10)
+            .map_err(|_| synthetic_quest_error())?
+            .is_none()
+        {
+            return Err(synthetic_quest_error());
+        }
+        let cid: i64 = row.get(0).map_err(|_| synthetic_quest_error())?;
+        let qid: i64 = row.get(1).map_err(|_| synthetic_quest_error())?;
+        let status: i64 = row.get(2).map_err(|_| synthetic_quest_error())?;
+        let progress: i64 = row.get(3).map_err(|_| synthetic_quest_error())?;
+        let claimed: i64 = row.get(4).map_err(|_| synthetic_quest_error())?;
+        let valid_state = matches!(
+            (status, progress, claimed),
+            (0, 0, 0) | (1, 0, 0) | (2, 1, 0) | (3, 1, 1)
+        );
+        if !(1..=i64::from(u32::MAX)).contains(&cid)
+            || !(1..=i64::from(u32::MAX)).contains(&qid)
+            || !valid_state
+        {
+            return Err(synthetic_quest_error());
+        }
+    }
+    Ok(())
 }
 
 fn reward_inventory_error() -> io::Error {
@@ -2689,7 +3022,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            SCHEMA_VERSION
         );
         let account = store.account("saved-user").unwrap().unwrap();
         assert_eq!(account.id, 7);
@@ -2764,7 +3097,7 @@ mod tests {
                     .connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                10
+                SCHEMA_VERSION
             );
         }
         let mut store = Store::open_existing(&db.file).unwrap();
@@ -2851,7 +3184,7 @@ mod tests {
         connection
             .execute_batch(
                 "PRAGMA foreign_keys=OFF;
-                 DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_progress;
+                 DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_progress;
                  PRAGMA user_version=3;
                  DROP TABLE quest_lifecycle;
                  CREATE TABLE quest_lifecycle (
@@ -2912,7 +3245,7 @@ mod tests {
                 .unwrap();
             store
                 .connection
-                .execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_progress; DROP TABLE character_starter_item; DROP TABLE character_novice_status; PRAGMA user_version=3;")
+                .execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_progress; DROP TABLE character_starter_item; DROP TABLE character_novice_status; PRAGMA user_version=3;")
                 .unwrap();
         }
         let store = Store::open_existing(&db.file).unwrap();
@@ -2921,7 +3254,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            SCHEMA_VERSION
         );
         assert_eq!(store.account("test").unwrap().unwrap().id, 1);
         let saved = &store.characters(1).unwrap()[0];
@@ -2957,7 +3290,7 @@ mod tests {
             id = store.create_character(1, character(0, "miao")).unwrap().id;
             store.initialize_novice_progress(1, id).unwrap();
             store.apply_novice_exp(1, id, 17, 23, false).unwrap();
-            store.connection.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; ALTER TABLE character_novice_progress RENAME TO progress_v5; CREATE TABLE character_novice_progress (character_id INTEGER PRIMARY KEY REFERENCES character(id) ON DELETE CASCADE,base_level INTEGER NOT NULL,job_level INTEGER NOT NULL,base_exp INTEGER NOT NULL,job_exp INTEGER NOT NULL,stats_points INTEGER NOT NULL,skill_points INTEGER NOT NULL); INSERT INTO character_novice_progress SELECT character_id,base_level,job_level,base_exp,job_exp,stats_points,skill_points FROM progress_v5; DROP TABLE progress_v5; PRAGMA user_version=4;").unwrap();
+            store.connection.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; ALTER TABLE character_novice_progress RENAME TO progress_v5; CREATE TABLE character_novice_progress (character_id INTEGER PRIMARY KEY REFERENCES character(id) ON DELETE CASCADE,base_level INTEGER NOT NULL,job_level INTEGER NOT NULL,base_exp INTEGER NOT NULL,job_exp INTEGER NOT NULL,stats_points INTEGER NOT NULL,skill_points INTEGER NOT NULL); INSERT INTO character_novice_progress SELECT character_id,base_level,job_level,base_exp,job_exp,stats_points,skill_points FROM progress_v5; DROP TABLE progress_v5; PRAGMA user_version=4;").unwrap();
         }
         {
             let mut store = Store::open_existing(&db.file).unwrap();
@@ -2980,7 +3313,7 @@ mod tests {
             let mut store = Store::open(&db.file).unwrap();
             id = store.create_character(1, character(0, "miao")).unwrap().id;
             store.initialize_novice_progress(1, id).unwrap();
-            store.connection.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; UPDATE character_novice_progress SET skill_points=9; ALTER TABLE character_novice_progress RENAME TO progress_v5; CREATE TABLE character_novice_progress (character_id INTEGER PRIMARY KEY REFERENCES character(id) ON DELETE CASCADE,base_level INTEGER NOT NULL,job_level INTEGER NOT NULL,base_exp INTEGER NOT NULL,job_exp INTEGER NOT NULL,stats_points INTEGER NOT NULL,skill_points INTEGER NOT NULL); INSERT INTO character_novice_progress SELECT character_id,base_level,job_level,base_exp,job_exp,stats_points,skill_points FROM progress_v5; DROP TABLE progress_v5; PRAGMA user_version=4;").unwrap();
+            store.connection.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; UPDATE character_novice_progress SET skill_points=9; ALTER TABLE character_novice_progress RENAME TO progress_v5; CREATE TABLE character_novice_progress (character_id INTEGER PRIMARY KEY REFERENCES character(id) ON DELETE CASCADE,base_level INTEGER NOT NULL,job_level INTEGER NOT NULL,base_exp INTEGER NOT NULL,job_exp INTEGER NOT NULL,stats_points INTEGER NOT NULL,skill_points INTEGER NOT NULL); INSERT INTO character_novice_progress SELECT character_id,base_level,job_level,base_exp,job_exp,stats_points,skill_points FROM progress_v5; DROP TABLE progress_v5; PRAGMA user_version=4;").unwrap();
         }
         assert_eq!(
             Store::open_existing(&db.file).err().unwrap().kind(),
@@ -3522,7 +3855,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            SCHEMA_VERSION
         );
         let expected = [
             vec![
@@ -3653,7 +3986,7 @@ mod tests {
                 input.sex = 0;
                 id = store.create_character(1, input).unwrap().id;
                 store.initialize_novice_progress(1, id).unwrap();
-                store.connection.execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; CREATE TABLE character_starter_item(character_id,instance_slot,container,item_id,count,durability,identified); PRAGMA user_version=6;").unwrap();
+                store.connection.execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; CREATE TABLE character_starter_item(character_id,instance_slot,container,item_id,count,durability,identified); PRAGMA user_version=6;").unwrap();
             }
             let connection = Connection::open(&db.file).unwrap();
             connection.execute_batch(&format!("INSERT INTO character_starter_item VALUES ({id},1,11,50000000,1,5,1),({id},2,12,50010300,1,5,1),({id},3,16,50060150,1,10,1),({id},4,2,10020114,1,0,1),({id},5,2,60010082,1,10,1);")).unwrap();
@@ -3686,7 +4019,7 @@ mod tests {
             input.sex = 0;
             id = store.create_character(1, input).unwrap().id;
             store.initialize_novice_progress(1, id).unwrap();
-            store.connection.execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; CREATE TABLE character_starter_item(character_id,instance_slot,container,item_id,count,durability,identified); PRAGMA user_version=6;").unwrap();
+            store.connection.execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; CREATE TABLE character_starter_item(character_id,instance_slot,container,item_id,count,durability,identified); PRAGMA user_version=6;").unwrap();
         }
         let connection = Connection::open(&db.file).unwrap();
         connection.execute_batch(&format!("INSERT INTO character_starter_item VALUES ({id},1,11,50000000,1,5,1),({id},2,12,50010300,1,5,1),({id},3,16,50060150,1,10,1),({id},4,2,10020114,1,0,1),({id},5,2,60010082,1,10,1);")).unwrap();
@@ -3870,7 +4203,7 @@ mod tests {
             store.apply_novice_exp(1, id, 17, 23, false).unwrap();
             store
                 .connection
-                .execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_status; PRAGMA user_version=6;")
+                .execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_status; PRAGMA user_version=6;")
                 .unwrap();
         }
         let store = Store::open_existing(&db.file).unwrap();
@@ -3903,7 +4236,7 @@ mod tests {
             store.connection.execute("UPDATE character_novice_progress SET base_level=2,base_exp=56,stats_points=5 WHERE character_id=?1",[id]).unwrap();
             store
                 .connection
-                .execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_status; PRAGMA user_version=6;")
+                .execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_novice_status; PRAGMA user_version=6;")
                 .unwrap();
         }
         let before = fs::read(&bad.file).unwrap();
@@ -3935,7 +4268,7 @@ mod tests {
                 .unwrap();
             store
                 .connection
-                .execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; PRAGMA user_version=5;")
+                .execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; DROP TABLE character_starter_item; DROP TABLE character_novice_status; PRAGMA user_version=5;")
                 .unwrap();
         }
         let store = Store::open_existing(&db.file).unwrap();
@@ -3944,7 +4277,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            SCHEMA_VERSION
         );
         assert_eq!(store.connection.query_row("SELECT base_exp,job_exp,base_str FROM character_novice_progress WHERE character_id=?1", [id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap(), (17,23,8));
         assert_eq!(
@@ -5039,7 +5372,7 @@ mod tests {
         store.initialize_gold(1, id, 3).unwrap();
         drop(store);
         let conn = Connection::open(&db.file).unwrap();
-        conn.execute_batch("DROP TABLE character_reward_item; DROP TABLE character_reward_inventory; PRAGMA user_version=9;").unwrap();
+        conn.execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE character_reward_item; DROP TABLE character_reward_inventory; PRAGMA user_version=9;").unwrap();
         drop(conn);
         let store = Store::open_existing(&db.file).unwrap();
         assert_eq!(
@@ -5047,7 +5380,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            SCHEMA_VERSION
         );
         assert_eq!(
             store
@@ -5196,7 +5529,7 @@ mod tests {
         store.initialize_novice_progress(1, id).unwrap();
         store
             .connection
-            .execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; PRAGMA user_version=8;")
+            .execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; PRAGMA user_version=8;")
             .unwrap();
         drop(store);
         let migrated = Store::open_existing(&db.file).unwrap();
@@ -5205,7 +5538,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            SCHEMA_VERSION
         );
         assert_eq!(
             migrated
@@ -5342,7 +5675,7 @@ mod tests {
                 .unwrap();
             store
                 .connection
-                .execute_batch("DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; PRAGMA user_version=7;")
+                .execute_batch("DROP TABLE IF EXISTS character_synthetic_quest; DROP TABLE IF EXISTS character_reward_item; DROP TABLE IF EXISTS character_reward_inventory; DROP TABLE character_reward_context; DROP TABLE character_gold; PRAGMA user_version=7;")
                 .unwrap();
         }
         let store = Store::open_existing(&db.file).unwrap();
@@ -5803,5 +6136,98 @@ mod tests {
         );
         drop(store2);
         assert_eq!(fs::read(&db2.file).unwrap(), before2);
+    }
+
+    #[test]
+    fn v10_save_migrates_to_v11_with_wal_safe_backup() {
+        let db = TempDb::new();
+        let ch = {
+            let mut store = Store::open(&db.file).unwrap();
+            let ch = store.create_character(1, character(0, "V10Hero")).unwrap();
+            store
+                .connection
+                .execute_batch("DROP TABLE character_synthetic_quest; PRAGMA user_version = 10;")
+                .unwrap();
+            ch
+        };
+        let reopened = Store::open_existing(&db.file).unwrap();
+        let version: i64 = reopened
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(db.dir.join("backups").join("save.db.v10.bak").is_file());
+        let rec = reopened.synthetic_quest(1, ch.id, 10_000_001).unwrap();
+        assert_eq!(rec.status, SyntheticQuestStatus::None);
+        assert_eq!(rec.progress, 0);
+        assert!(!rec.reward_claimed);
+    }
+
+    #[test]
+    fn synthetic_quest_lifecycle_persists_and_rewards_exactly_once() {
+        let db = TempDb::new();
+        let mut store = Store::open(&db.file).unwrap();
+        let ch = store.create_character(1, character(0, "Questor")).unwrap();
+        let qid = 10_000_001;
+
+        // Wrong account refused across all operations.
+        assert_eq!(
+            store.synthetic_quest(999, ch.id, qid).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            store.accept_synthetic_quest(999, ch.id, qid).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        // Cannot complete or claim before accepting.
+        assert_eq!(
+            store.complete_synthetic_quest_objective(1, ch.id, qid).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            store.claim_synthetic_quest_reward(1, ch.id, qid, 80).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Accept -> duplicate accept refused -> cannot claim before objective done.
+        assert_eq!(
+            store.accept_synthetic_quest(1, ch.id, qid).unwrap().status,
+            SyntheticQuestStatus::Open
+        );
+        assert_eq!(
+            store.accept_synthetic_quest(1, ch.id, qid).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            store.claim_synthetic_quest_reward(1, ch.id, qid, 80).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Complete objective -> repeat objective refused.
+        let done = store.complete_synthetic_quest_objective(1, ch.id, qid).unwrap();
+        assert_eq!(done.status, SyntheticQuestStatus::Completed);
+        assert_eq!(done.progress, 1);
+        assert_eq!(
+            store.complete_synthetic_quest_objective(1, ch.id, qid).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Claim reward once -> gold updated -> repeat claim refused and gold unchanged.
+        assert_eq!(store.claim_synthetic_quest_reward(1, ch.id, qid, 80).unwrap(), 80);
+        assert_eq!(
+            store.claim_synthetic_quest_reward(1, ch.id, qid, 80).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(store.character_snapshot(1, ch.id).unwrap().gold, Some(80));
+        drop(store);
+
+        // Reopen from disk and confirm state + gold persisted.
+        let reopened = Store::open_existing(&db.file).unwrap();
+        let persisted = reopened.synthetic_quest(1, ch.id, qid).unwrap();
+        assert_eq!(persisted.status, SyntheticQuestStatus::Rewarded);
+        assert_eq!(persisted.progress, 1);
+        assert!(persisted.reward_claimed);
+        assert_eq!(reopened.character_snapshot(1, ch.id).unwrap().gold, Some(80));
     }
 }

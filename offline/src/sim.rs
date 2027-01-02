@@ -556,6 +556,27 @@ impl DialogueTable {
     }
 }
 
+/// Explicitly synthetic technical-test quest constants on map `20013003`.
+/// NOT canonical opening story content.
+pub const SYNTHETIC_TEST_QUEST_ID: u32 = 10_000_001;
+pub const SYNTHETIC_TEST_QUEST_MAP_ID: u32 = 20_013_003;
+pub const SYNTHETIC_TEST_QUEST_GIVER_NPC: u32 = 11_000_153; // Masha
+pub const SYNTHETIC_TEST_QUEST_TARGET_NPC: u32 = 11_001_738; // Rebirth Test
+pub const SYNTHETIC_TEST_QUEST_GOLD_REWARD: u32 = 80;
+
+/// Pending NPC choice-menu action waiting for client `0x05f7` response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingChoiceKind {
+    AcceptSyntheticQuest,
+    ClaimSyntheticQuestReward,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingNpcChoice {
+    pub event_id: u32,
+    pub kind: PendingChoiceKind,
+}
+
 /// Fixed-timestep map simulation core (source-side foundation).
 pub struct Simulation {
     tick_count: u64,
@@ -564,6 +585,7 @@ pub struct Simulation {
     pub party: Option<PartyState>,
     pub threats: BTreeMap<ActorId, ThreatTable>,
     active_event: Option<u32>,
+    pending_choice: Option<PendingNpcChoice>,
     completed_events: u64,
 }
 
@@ -582,6 +604,7 @@ impl Simulation {
             party: None,
             threats: BTreeMap::new(),
             active_event: None,
+            pending_choice: None,
             completed_events: 0,
         }
     }
@@ -592,6 +615,18 @@ impl Simulation {
 
     pub fn active_event(&self) -> Option<u32> {
         self.active_event
+    }
+
+    pub fn pending_choice(&self) -> Option<PendingNpcChoice> {
+        self.pending_choice
+    }
+
+    pub fn set_pending_choice(&mut self, event_id: u32, kind: PendingChoiceKind) {
+        self.pending_choice = Some(PendingNpcChoice { event_id, kind });
+    }
+
+    pub fn take_pending_choice(&mut self) -> Option<PendingNpcChoice> {
+        self.pending_choice.take()
     }
 
     pub fn completed_events(&self) -> u64 {
@@ -625,6 +660,7 @@ impl Simulation {
         self.party = None;
         self.threats.clear();
         self.active_event = None;
+        self.pending_choice = None;
         self.completed_events = 0;
     }
 

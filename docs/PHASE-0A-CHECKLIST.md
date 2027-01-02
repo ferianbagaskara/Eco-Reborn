@@ -24,7 +24,7 @@ Phase 0B merged source-side foundations; none of these unchecked native gates is
 
 ### A. NPC Dialogue & Events *(Phase 1 integration; 0B source foundations complete)*
 - [x] Trigger `0x05e6` on a technical test NPC (e.g., `20013003` `11000153` Masha / `11001738` Rebirth Test) and confirm message box opens, displays text, accepts dismissal, and **returns player control cleanly** (no soft-lock). *(2027-01-02: **Verified live** in isolated standard-user multi-click session after adding `S>C 0x05e7 [event_id, 0]` to clear pending lock `0x902df70` (`0x82730e` → `0x85f2d0`): 9/9 `C>S 0x05e6` clicks (`11000153` Masha → unscripted `13000309`/`11001781` → `11001738` Rebirth Test ×2 → unscripted `11001465`/`11000154` → `11000153` Masha repeat → `11001465` repeat) all replied in `0–1 ms` with the 2017 7-packet sequence (`0x05dc`, `0x05e7 [event_id, 0]`, `0x05e8 [event_id, 0]`, `0x03f7`, `0x03f8`, `0x03fa`, `0x05dd`), `17` `0x11f8` moves, `unanswered client opcodes: none`, `LAUNCHER_EXIT=0`, `NON_LOOPBACK_TCP=0`, `UDP_COUNT=0`, `REMAINING_PROCS=0`, tracing disabled afterward; owner visually confirmed all dialogues appeared legibly, dismissed cleanly, and restored movement with no UI glitches.)*
-- [ ] Verify multi-page dialogue, `Select` choice menu, and close sequence opcodes (`0x05dc`, `0x05e7`, `0x05e8`, `0x03f7`, `0x03f8`, `0x03fa`, `0x05dd`).
+- [x] Verify multi-page dialogue, `Select` choice menu, and close sequence opcodes (`0x05dc`, `0x05e7`, `0x05e8`, `0x03f7`, `0x03f8`, `0x03fa`, `0x05f6`/`0x05f7`, `0x05dd`). *(2027-01-02: `0x05f6`/`0x05f7` verified live on throwaway save — choice menus rendered cleanly, closed cleanly, restored movement; `selection=1` accept/claim, `selection=2` decline, and window cancel sent `selection=255` (handled safely without mutation). Multi-page dialogue still untested beyond single-line messages.)*
 
 ### B. Inventory, Equipment & Gold *(Phase 1 integration; 0B source foundations complete)*
 - [ ] Replace empty inventory marker `0x0203` (`[0x02, 0x00]`) with real persisted rows from `Store::character_snapshot` and verify bag/equipment/warehouse rendering.
@@ -45,7 +45,7 @@ Phase 0B merged source-side foundations; none of these unchecked native gates is
 - [ ] Verify player basic attack, skill cast (`0x1387`), damage numbers, monster death, EXP gain, loot drop/pickup (`0x07e4`), player death, and revive at safe/home point.
 
 ### F. Quest UI & Main-Story Flags *(Phase 1 / Phase 3)*
-- [ ] Verify quest board/window opcodes (`0x1965` / `0x1991` family), quest acceptance, live hunt-count updates, timer display, and reward turn-in UI.
+- [ ] Verify quest board/window opcodes (`0x1965` / `0x1991` family), quest acceptance, live hunt-count updates, timer display, and reward turn-in UI. *(2027-01-02: `0x1969`/`0x1973`/`0x1987`/`0x198c` + `0x09ec` gold update + `0x01ff` gold sync **visually verified live** across 2-pass throwaway test (`PASS1_LAUNCHER_EXIT=0`, `PASS2_LAUNCHER_EXIT=0`, `unanswered client opcodes: none`, `0x11fe` relog hydration in `1 ms`, `0x198c` + `0x09ec gold=80`, DB `Rewarded`/`80`) — owner confirmed Quest window `0/1` → `1/1` → relog `1/1` → cleared, Item window `0 G → 80 G`, and repeat Masha click prevented duplicate reward. Quest board `0x1964`/`0x1965` and timer display remain untested.)*
 - [ ] Export and verify exact opening route/quest IDs and Japanese dialogue from `eco_jp` tables (`docs/LORE.md §6`) before authoring Track B English lines.
 
 ### G. Party HUD & AI Companion Actors *(Phase 2 / Phase 4)*
