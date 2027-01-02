@@ -17,13 +17,22 @@ pub(crate) const PLAYER_ACTOR_ID: u32 = 16;
 
 #[cfg(test)]
 pub fn bootstrap(character: &Character) -> io::Result<Vec<Vec<u8>>> {
-    bootstrap_with_gold(character, 0)
+    bootstrap_with_state(character, 0, &[])
 }
 
+#[cfg(test)]
 pub fn bootstrap_with_gold(character: &Character, gold: u64) -> io::Result<Vec<Vec<u8>>> {
+    bootstrap_with_state(character, gold, &[])
+}
+
+pub fn bootstrap_with_state(
+    character: &Character,
+    gold: u64,
+    items: &[crate::store::PersistedItem],
+) -> io::Result<Vec<Vec<u8>>> {
     let stats = initial_stats(character.race)?;
     let actor = actor_packet(character, &stats, PLAYER_ACTOR_ID, gold);
-    let mut packets = Vec::with_capacity(14);
+    let mut packets = Vec::with_capacity(14 + items.len());
 
     // ChangeMap(01FD, MapMove=0) startup notifications, in source order.
     packets.push(packet(0x1f72, &[0])); // ShowTinyIcon default
@@ -36,6 +45,14 @@ pub fn bootstrap_with_gold(character: &Character, gold: u64) -> io::Result<Vec<V
     packets.push(packet(0x0fa7, &mode));
     packets.push(packet(0x1a5f, &0u32.to_be_bytes())); // RightClickSettings.ALLOW_ALL
 
+    for item in items {
+        packets.push(item_info(
+            item.instance_slot,
+            item.item_id,
+            item.container,
+            item.count,
+        ));
+    }
     // Source ItemInfoExt(2) is only the inventory-end marker, not a fabricated item.
     packets.push(packet(0x0203, &[0x02, 0x00]));
     packets.push(actor);
@@ -91,14 +108,223 @@ pub fn system_message(text: &str) -> Vec<u8> {
     chat(u32::MAX, text)
 }
 
-/// SagaECO SSMG_ACTOR_MOVE (11F9) with MoveType.WARP (14): instant move within the map.
-pub fn teleport(actor_id: u32, world_x: i16, world_y: i16, direction: u16) -> Vec<u8> {
-    let mut data = actor_id.to_be_bytes().to_vec();
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ACTOR_MOVE` (`0x11f9`, verified at
+/// `0x82d854`): `actor_id`, world X/Y (`i16 BE`), direction (`u16 BE`),
+/// `move_type` (`u16 BE`: `1` = walk, `14` = warp).
+pub fn actor_move(
+    actor_id: u32,
+    world_x: i16,
+    world_y: i16,
+    direction: u16,
+    move_type: u16,
+) -> Vec<u8> {
+    let mut data = Vec::with_capacity(12);
+    put_u32(&mut data, actor_id);
     data.extend_from_slice(&world_x.to_be_bytes());
     data.extend_from_slice(&world_y.to_be_bytes());
     put_u16(&mut data, direction);
-    put_u16(&mut data, 14);
+    put_u16(&mut data, move_type);
     packet(0x11f9, &data)
+}
+
+/// SagaECO SSMG_ACTOR_MOVE (11F9) with MoveType.WARP (14): instant move within the map.
+pub fn teleport(actor_id: u32, world_x: i16, world_y: i16, direction: u16) -> Vec<u8> {
+    actor_move(actor_id, world_x, world_y, direction, 14)
+}
+
+/// Inverse of `protocol.rs::move_player`'s `PosX16to8`/`PosY16to8` tile mapping.
+pub fn tile_to_world(tile_x: u8, tile_y: u8, width: u16, height: u16) -> (i16, i16) {
+    let world_x = (i32::from(tile_x) - i32::from(width) / 2) * 100 + 50;
+    let world_y = -(i32::from(tile_y) - i32::from(height) / 2) * 100 - 50;
+    (world_x as i16, world_y as i16)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ACTOR_MOB_APPEAR` (`0x1220`, verified at
+/// `0x82df6f`): 29-byte payload (`u32 actor_id`, `u32 mob_id`, `u8 x`, `u8 y`,
+/// `u16 speed`, `u8 dir`, `u64 hp`, `u64 max_hp`).
+#[allow(clippy::too_many_arguments)]
+pub fn mob_appear(
+    actor_id: u32,
+    mob_id: u32,
+    x: u8,
+    y: u8,
+    speed: u16,
+    direction: u8,
+    hp: u64,
+    max_hp: u64,
+) -> Vec<u8> {
+    let mut data = Vec::with_capacity(29);
+    put_u32(&mut data, actor_id);
+    put_u32(&mut data, mob_id);
+    data.push(x);
+    data.push(y);
+    put_u16(&mut data, speed);
+    data.push(direction);
+    put_u64(&mut data, hp);
+    put_u64(&mut data, max_hp);
+    packet(0x1220, &data)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ACTOR_MOB_DELETE` (`0x1225`, verified at
+/// `0x82e0a7`): `u32 actor_id`.
+pub fn mob_delete(actor_id: u32) -> Vec<u8> {
+    packet(0x1225, &actor_id.to_be_bytes())
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_SKILL_ATTACK_RESULT` (`0x0fa1`, verified at
+/// `0x82cf3a`): 45-byte payload (`u32 attacker_id`, `u32 target_id`,
+/// `u8 attack_type`, `u64 hp_dmg`, `u64 mp_dmg`, `u64 sp_dmg`,
+/// `u32 attack_flag`, `u32 delay`, `u32 delay_unk`).
+pub fn attack_result(
+    attacker_id: u32,
+    target_id: u32,
+    attack_type: u8,
+    hp_dmg: u64,
+    attack_flag: u32,
+    delay_ms: u32,
+) -> Vec<u8> {
+    let mut data = Vec::with_capacity(45);
+    put_u32(&mut data, attacker_id);
+    put_u32(&mut data, target_id);
+    data.push(attack_type);
+    put_u64(&mut data, hp_dmg);
+    put_u64(&mut data, 0); // mp_dmg
+    put_u64(&mut data, 0); // sp_dmg
+    put_u32(&mut data, attack_flag);
+    put_u32(&mut data, delay_ms);
+    put_u32(&mut data, delay_ms);
+    packet(0x0fa1, &data)
+}
+
+/// Current player vitals (`0x021c`), matching `vital_packet` (`count=3`,
+/// `hp/mp/sp` as `u64 BE`, `ep` as `u32 BE`).
+pub fn player_vitals(actor_id: u32, hp: u32, mp: u32, sp: u32, ep: u32) -> Vec<u8> {
+    let mut data = Vec::with_capacity(33);
+    put_u32(&mut data, actor_id);
+    data.push(3);
+    put_u64(&mut data, u64::from(hp));
+    put_u64(&mut data, u64::from(mp));
+    put_u64(&mut data, u64::from(sp));
+    put_u32(&mut data, ep);
+    packet(0x021c, &data)
+}
+
+/// Derived level-1 default vitals for initializing `Simulation` when no
+/// `character_novice_status` row is persisted yet.
+pub fn initial_vitals(race: u8) -> io::Result<crate::sim::Vitals> {
+    let stats = initial_stats(race)?;
+    Ok(crate::sim::Vitals {
+        hp: stats.max_hp,
+        max_hp: stats.max_hp,
+        mp: stats.max_mp,
+        max_mp: stats.max_mp,
+        sp: stats.max_sp,
+        max_sp: stats.max_sp,
+    })
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ITEM_ACTOR_APPEAR` (`0x07d5`, verified at
+/// `0x829c6b`): ground drop actor.
+pub fn item_drop_appear(
+    drop_actor_id: u32,
+    item_id: u32,
+    x: u8,
+    y: u8,
+    count: u16,
+) -> Vec<u8> {
+    let mut data = Vec::with_capacity(31);
+    put_u32(&mut data, drop_actor_id);
+    put_u32(&mut data, item_id);
+    data.push(x);
+    data.push(y);
+    put_u16(&mut data, count);
+    put_u32(&mut data, 0); // pict_id
+    put_u32(&mut data, 0); // unk1
+    data.push(1); // identified
+    put_tstr(&mut data, ""); // comment
+    put_u32(&mut data, 0); // unk2
+    data.push(0); // unk3
+    packet(0x07d5, &data)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `ItemData` payload parsed by `0x87a640` (exact 211 bytes).
+fn encode_item_data(instance_slot: u32, item_id: u32, container: u8, count: u16) -> Vec<u8> {
+    let mut data = Vec::with_capacity(211);
+    put_u32(&mut data, instance_slot);
+    put_u32(&mut data, item_id);
+    put_u32(&mut data, 0); // pict_id
+    data.push(container);
+    put_u32(&mut data, 0); // [esi+0x1c] unknown / flags
+    put_u32(&mut data, 1); // [esi+0x20] identified (bit 0 checked at 0x8ca0ba/0x8ce2fe/0x7d6fee)
+    put_u16(&mut data, 0); // durability
+    put_u16(&mut data, 0); // max_durability
+    put_u16(&mut data, 0); // refine
+    put_u16(&mut data, 0); // current_slots
+    for _ in 0..10 {
+        put_u32(&mut data, 0); // card slots
+    }
+    data.push(0); // dye
+    put_u16(&mut data, count);
+    put_u64(&mut data, 0); // price
+    put_u16(&mut data, 0); // shop_count
+    for _ in 0..31 {
+        put_u16(&mut data, 0); // stat bonuses
+    }
+    for _ in 0..18 {
+        put_u16(&mut data, 0); // element/status fields
+    }
+    put_u64(&mut data, 0);
+    put_u16(&mut data, 0);
+    put_u64(&mut data, 0);
+    put_u16(&mut data, 0);
+    put_u16(&mut data, 0); // name_len
+    data.push(0); // empty byte-array length prefix (0x40e2ca)
+    data.push(0);
+    put_u32(&mut data, 0); // rental_time
+    data.push(0); // is_rental
+    data.push(0);
+    data.push(0);
+    debug_assert_eq!(data.len(), 211);
+    data
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ITEM_INFO` (`0x0203`, verified at
+/// `0x823cf0` -> `0x859920`): `type=0`, `len=211`, followed by `ItemData`.
+pub fn item_info(instance_slot: u32, item_id: u32, container: u8, count: u16) -> Vec<u8> {
+    let mut data = Vec::with_capacity(213);
+    data.push(0x00);
+    data.push(211);
+    data.extend_from_slice(&encode_item_data(instance_slot, item_id, container, count));
+    packet(0x0203, &data)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ITEM_ADD` (`0x09d4`, verified at
+/// `0x82ab41` -> `0x859550`): `len=211`, followed by `ItemData`.
+pub fn item_add(instance_slot: u32, item_id: u32, container: u8, count: u16) -> Vec<u8> {
+    let mut data = Vec::with_capacity(212);
+    data.push(211);
+    data.extend_from_slice(&encode_item_data(instance_slot, item_id, container, count));
+    packet(0x09d4, &data)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ITEM_COUNT_UPDATE` (`0x09cf`, verified at
+/// `0x82a9e5` -> `0x85b140`): `u32 instance_slot`, `u16 count`.
+pub fn item_count_update(instance_slot: u32, count: u16) -> Vec<u8> {
+    let mut data = Vec::with_capacity(6);
+    put_u32(&mut data, instance_slot);
+    put_u16(&mut data, count);
+    packet(0x09cf, &data)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_ITEM_ACTOR_DISAPPEAR` (`0x07df`, verified at
+/// `0x829efb`): `u32 drop_actor_id`, `u8 effect` (`1`=picked up),
+/// `u32 picker_actor_id`.
+pub fn item_drop_disappear(drop_actor_id: u32, effect: u8, picker_actor_id: u32) -> Vec<u8> {
+    let mut data = Vec::with_capacity(9);
+    put_u32(&mut data, drop_actor_id);
+    data.push(effect);
+    put_u32(&mut data, picker_actor_id);
+    packet(0x07df, &data)
 }
 
 /// SagaECO SSMG_LOGOUT (0020), echoing the client's 001F result byte.
@@ -1100,5 +1326,104 @@ mod tests {
         cursor.skip_u8_array();
         cursor.take(4 + 1); // HyouiTarget, HyouiPart
         assert_eq!(cursor.take(8), &80u64.to_be_bytes());
+    }
+
+    #[test]
+    fn mob_appear_delete_and_attack_result_match_2017_layouts() {
+        let appear = mob_appear(17, 10_000_000, 63, 65, 300, 2, 30, 30);
+        assert_eq!(u16::from_be_bytes([appear[2], appear[3]]), 0x1220);
+        assert_eq!(appear.len() - 4, 29);
+        assert_eq!(&appear[4..8], &17u32.to_be_bytes());
+        assert_eq!(&appear[8..12], &10_000_000u32.to_be_bytes());
+        assert_eq!(&appear[12..14], &[63, 65]);
+        assert_eq!(&appear[14..16], &300u16.to_be_bytes());
+        assert_eq!(appear[16], 2);
+        assert_eq!(&appear[17..25], &30u64.to_be_bytes());
+        assert_eq!(&appear[25..33], &30u64.to_be_bytes());
+
+        assert_eq!(mob_delete(17), packet(0x1225, &17u32.to_be_bytes()));
+
+        let hit = attack_result(16, 17, 0, 10, 0x0001, 800);
+        assert_eq!(u16::from_be_bytes([hit[2], hit[3]]), 0x0fa1);
+        assert_eq!(hit.len() - 4, 45);
+        assert_eq!(&hit[4..8], &16u32.to_be_bytes());
+        assert_eq!(&hit[8..12], &17u32.to_be_bytes());
+        assert_eq!(hit[12], 0);
+        assert_eq!(&hit[13..21], &10u64.to_be_bytes());
+        assert_eq!(&hit[37..41], &0x0001u32.to_be_bytes());
+        assert_eq!(&hit[41..45], &800u32.to_be_bytes());
+        assert_eq!(&hit[45..49], &800u32.to_be_bytes());
+
+        let vitals = player_vitals(16, 80, 40, 20, 30);
+        assert_eq!(u16::from_be_bytes([vitals[2], vitals[3]]), 0x021c);
+        assert_eq!(vitals.len() - 4, 33);
+        assert_eq!(vitals[8], 3);
+        assert_eq!(&vitals[9..17], &80u64.to_be_bytes());
+
+        assert_eq!(tile_to_world(63, 65, 128, 128), (-50, -150));
+        assert_eq!(
+            actor_move(17, -50, -150, 90, 1),
+            packet(0x11f9, &[0, 0, 0, 17, 0xff, 0xce, 0xff, 0x6a, 0, 90, 0, 1])
+        );
+    }
+
+    #[test]
+    fn item_drop_appear_and_disappear_match_2017_layouts() {
+        let drop = item_drop_appear(0x4000_0000, 10_002_800, 63, 65, 1);
+        assert_eq!(u16::from_be_bytes([drop[2], drop[3]]), 0x07d5);
+        assert_eq!(drop.len() - 4, 28);
+        assert_eq!(&drop[4..8], &0x4000_0000u32.to_be_bytes());
+        assert_eq!(&drop[8..12], &10_002_800u32.to_be_bytes());
+        assert_eq!(&drop[12..14], &[63, 65]);
+        assert_eq!(&drop[14..16], &1u16.to_be_bytes());
+        assert_eq!(drop[24], 1); // identified
+        assert_eq!(&drop[25..27], &[1, 0]); // empty comment tstr
+        assert_eq!(
+            item_drop_disappear(0x4000_0000, 1, 16),
+            packet(0x07df, &[0x40, 0, 0, 0, 1, 0, 0, 0, 16])
+        );
+    }
+
+    #[test]
+    fn item_data_packets_match_2017_lengths_and_bootstrap_order() {
+        let info = item_info(100, 10_002_800, 2, 1);
+        assert_eq!(u16::from_be_bytes([info[2], info[3]]), 0x0203);
+        assert_eq!(info.len() - 4, 213);
+        assert_eq!(&info[4..6], &[0x00, 211]);
+        assert_eq!(&info[6..10], &100u32.to_be_bytes());
+        assert_eq!(&info[10..14], &10_002_800u32.to_be_bytes());
+        assert_eq!(info[18], 2);
+        assert_eq!(&info[19..23], &0u32.to_be_bytes());
+        assert_eq!(&info[23..27], &1u32.to_be_bytes());
+        assert_eq!(&info[76..78], &1u16.to_be_bytes());
+
+        let added = item_add(100, 10_002_800, 2, 1);
+        assert_eq!(u16::from_be_bytes([added[2], added[3]]), 0x09d4);
+        assert_eq!(added.len() - 4, 212);
+        assert_eq!(added[4], 211);
+        assert_eq!(&added[5..9], &100u32.to_be_bytes());
+        assert_eq!(&added[9..13], &10_002_800u32.to_be_bytes());
+
+        assert_eq!(
+            item_count_update(100, 3),
+            packet(0x09cf, &[0, 0, 0, 100, 0, 3])
+        );
+
+        let item = crate::store::PersistedItem {
+            instance_slot: 100,
+            container: 2,
+            item_id: 10_002_800,
+            count: 1,
+            durability: 0,
+            identified: true,
+        };
+        let packets = bootstrap_with_state(&character(0), 0, &[item]).unwrap();
+        let opcodes = packets
+            .iter()
+            .map(|p| u16::from_be_bytes([p[2], p[3]]))
+            .collect::<Vec<_>>();
+        assert_eq!(&opcodes[4..7], &[0x1a5f, 0x0203, 0x0203]);
+        assert_eq!(&packets[5][4..6], &[0x00, 211]);
+        assert_eq!(&packets[6][4..], &[0x02, 0x00]);
     }
 }

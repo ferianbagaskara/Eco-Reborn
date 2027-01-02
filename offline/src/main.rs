@@ -751,6 +751,9 @@ fn serve_with_idle_timeout(
                 let now = Instant::now();
                 let _ = connection.step_simulation(now.saturating_duration_since(last_tick));
                 last_tick = now;
+                if let Some(frame) = connection.flush_simulation_events()? {
+                    stream.write_all(&frame)?;
+                }
                 continue;
             }
             Err(error) => return Err(error),
@@ -788,6 +791,9 @@ fn serve_with_idle_timeout(
             let now = Instant::now();
             let _ = connection.step_simulation(now.saturating_duration_since(last_tick));
             last_tick = now;
+            if let Some(frame) = connection.flush_simulation_events()? {
+                stream.write_all(&frame)?;
+            }
         }
         if buffered.len() > MAX_PACKET_SIZE + 8 {
             protocol_failure(ProtocolStage::FrameHeader, None);
@@ -1071,6 +1077,7 @@ mod tests {
         let loaded = encrypt_frame(&make_packet(0x11fe, &[]), &key).unwrap();
         client.write_all(&loaded).unwrap();
         assert_eq!(read_packet(&mut client, &key).0, 0x1239);
+        assert_eq!(read_packet(&mut client, &key).0, 0x1220);
 
         let move_req = encrypt_frame(&make_packet(0x11f8, &[0xff, 0xce, 0, 150, 0, 90, 0, 7]), &key)
             .unwrap();

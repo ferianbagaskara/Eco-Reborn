@@ -67,12 +67,22 @@ pub struct ActorState {
     pub vitals: Option<Vitals>,
 }
 
+/// 2017 `eco.exe` v1.239.0.1 (`0x8e5020`) actor ID ranges:
+/// - `1..=9999`: `ActorPC`
+/// - `10000..=19999` (`0x2710..=0x4e1f`, verified at `0x8e5416`): `ActorMob`
+/// - `40000..=49999` (`0x9c40..=0xc34f`, verified at `0x8e5b64`): `ActorItem`
+pub const FIRST_MOB_ACTOR_ID: u32 = 10_000;
+pub const LAST_MOB_ACTOR_ID: u32 = 19_999;
+pub const FIRST_ITEM_DROP_ACTOR_ID: u32 = 40_000;
+
 /// Manages runtime actors for the map simulation.
 ///
-/// Reserves `PLAYER_ACTOR_ID` for the protagonist and deterministically
-/// allocates IDs above it for companions, monsters, and NPCs.
+/// Reserves `PLAYER_ACTOR_ID` for the protagonist, allocates monsters from
+/// `FIRST_MOB_ACTOR_ID..=LAST_MOB_ACTOR_ID`, and allocates other actors above
+/// `PLAYER_ACTOR_ID`.
 pub struct ActorRegistry {
     next_id: u32,
+    next_mob_id: u32,
     actors: BTreeMap<ActorId, ActorState>,
 }
 
@@ -86,6 +96,7 @@ impl ActorRegistry {
     pub fn new() -> Self {
         Self {
             next_id: PLAYER_ACTOR_ID + 1,
+            next_mob_id: FIRST_MOB_ACTOR_ID,
             actors: BTreeMap::new(),
         }
     }
@@ -128,8 +139,18 @@ impl ActorRegistry {
         if kind == ActorKind::Player {
             return None;
         }
-        let id_value = self.next_id;
-        self.next_id = self.next_id.checked_add(1)?;
+        let id_value = if kind == ActorKind::Monster {
+            if self.next_mob_id > LAST_MOB_ACTOR_ID {
+                return None;
+            }
+            let id = self.next_mob_id;
+            self.next_mob_id = self.next_mob_id.checked_add(1)?;
+            id
+        } else {
+            let id = self.next_id;
+            self.next_id = self.next_id.checked_add(1)?;
+            id
+        };
         let id = ActorId(id_value);
         self.actors.insert(
             id,
@@ -556,13 +577,85 @@ impl DialogueTable {
     }
 }
 
-/// Explicitly synthetic technical-test quest constants on map `20013003`.
+/// Explicitly synthetic technical-test quest & PvE encounter constants on map `20013003`.
 /// NOT canonical opening story content.
 pub const SYNTHETIC_TEST_QUEST_ID: u32 = 10_000_001;
 pub const SYNTHETIC_TEST_QUEST_MAP_ID: u32 = 20_013_003;
 pub const SYNTHETIC_TEST_QUEST_GIVER_NPC: u32 = 11_000_153; // Masha
 pub const SYNTHETIC_TEST_QUEST_TARGET_NPC: u32 = 11_001_738; // Rebirth Test
 pub const SYNTHETIC_TEST_QUEST_GOLD_REWARD: u32 = 80;
+
+pub const SYNTHETIC_TEST_MOB_ID: u32 = 10_000_000; // Pururu (synthetic test target)
+pub const SYNTHETIC_TEST_MOB_SPAWN: (u8, u8) = (63, 65);
+pub const SYNTHETIC_TEST_MOB_MAX_HP: u32 = 30;
+pub const SYNTHETIC_TEST_MOB_SPEED: u16 = 300;
+pub const SYNTHETIC_TEST_MOB_DAMAGE: u32 = 6;
+pub const SYNTHETIC_TEST_PLAYER_DAMAGE: u32 = 10;
+pub const SYNTHETIC_TEST_MOB_EXP_REWARD: u32 = 20;
+pub const SYNTHETIC_TEST_LOOT_ITEM_ID: u32 = 10_002_800; // Apple x1 (verified in eco_jp item.csv)
+pub const PLAYER_SAFE_REVIVE_TILE: (u8, u8) = (62, 64);
+
+pub const PLAYER_ATTACK_COOLDOWN_TICKS: u64 = 8; // 800 ms
+pub const MOB_ATTACK_COOLDOWN_TICKS: u64 = 15; // 1.5 s
+pub const MOB_RESPAWN_TICKS: u64 = 50; // 5.0 s
+pub const MELEE_RANGE_TILES: u8 = 3;
+pub const AGGRO_RANGE_TILES: u8 = 8;
+pub const LOOT_PICKUP_RANGE_TILES: u8 = 4;
+
+/// A single dropped loot item on the map waiting to be picked up via `0x07e4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroundDrop {
+    pub id: u32,
+    pub map_id: u32,
+    pub item_id: u32,
+    pub count: u16,
+    pub x: u8,
+    pub y: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerAttackOutcome {
+    OutOfRange,
+    Cooldown,
+    InvalidTarget,
+    Hit {
+        target_id: u32,
+        damage: u32,
+        remaining_hp: u32,
+    },
+    Killed {
+        target_id: u32,
+        damage: u32,
+        drop: GroundDrop,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncounterEvent {
+    MobMoved {
+        actor_id: u32,
+        x: u8,
+        y: u8,
+        direction: u16,
+    },
+    MobAttackedPlayer {
+        attacker_id: u32,
+        target_id: u32,
+        damage: u32,
+        remaining_hp: u32,
+        player_revived: bool,
+        revive_x: u8,
+        revive_y: u8,
+    },
+    MobRespawned {
+        actor_id: u32,
+        mob_id: u32,
+        x: u8,
+        y: u8,
+        hp: u32,
+        max_hp: u32,
+    },
+}
 
 /// Pending NPC choice-menu action waiting for client `0x05f7` response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,6 +680,13 @@ pub struct Simulation {
     active_event: Option<u32>,
     pending_choice: Option<PendingNpcChoice>,
     completed_events: u64,
+    synthetic_mob_id: Option<ActorId>,
+    mob_respawn_at_tick: Option<u64>,
+    mob_next_action_tick: u64,
+    player_next_attack_tick: u64,
+    next_drop_id: u32,
+    ground_drops: BTreeMap<u32, GroundDrop>,
+    pending_events: Vec<EncounterEvent>,
 }
 
 impl Default for Simulation {
@@ -606,6 +706,13 @@ impl Simulation {
             active_event: None,
             pending_choice: None,
             completed_events: 0,
+            synthetic_mob_id: None,
+            mob_respawn_at_tick: None,
+            mob_next_action_tick: 0,
+            player_next_attack_tick: 0,
+            next_drop_id: FIRST_ITEM_DROP_ACTOR_ID,
+            ground_drops: BTreeMap::new(),
+            pending_events: Vec::new(),
         }
     }
 
@@ -662,6 +769,243 @@ impl Simulation {
         self.active_event = None;
         self.pending_choice = None;
         self.completed_events = 0;
+        self.synthetic_mob_id = None;
+        self.mob_respawn_at_tick = None;
+        self.mob_next_action_tick = 0;
+        self.player_next_attack_tick = 0;
+        self.next_drop_id = FIRST_ITEM_DROP_ACTOR_ID;
+        self.ground_drops.clear();
+        self.pending_events.clear();
+    }
+
+    pub fn synthetic_mob_id(&self) -> Option<ActorId> {
+        self.synthetic_mob_id
+    }
+
+    pub fn drain_encounter_events(&mut self) -> Vec<EncounterEvent> {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    /// Spawns the single synthetic Pururu test monster on `20013003` if absent.
+    pub fn spawn_synthetic_test_mob(&mut self) -> Option<ActorState> {
+        if let Some(id) = self.synthetic_mob_id {
+            return self.actors.get(id).cloned();
+        }
+        let id = self.actors.spawn(
+            ActorKind::Monster,
+            Faction::Hostile,
+            SYNTHETIC_TEST_QUEST_MAP_ID,
+            SYNTHETIC_TEST_MOB_SPAWN.0,
+            SYNTHETIC_TEST_MOB_SPAWN.1,
+            0,
+            Some(Vitals {
+                hp: SYNTHETIC_TEST_MOB_MAX_HP,
+                max_hp: SYNTHETIC_TEST_MOB_MAX_HP,
+                mp: 0,
+                max_mp: 0,
+                sp: 0,
+                max_sp: 0,
+            }),
+        )?;
+        self.synthetic_mob_id = Some(id);
+        self.mob_respawn_at_tick = None;
+        self.mob_next_action_tick = self.tick_count;
+        self.threats.insert(id, ThreatTable::default());
+        self.actors.get(id).cloned()
+    }
+
+    /// Processes a player basic point-and-click attack against `target`.
+    pub fn player_attack(&mut self, target: TargetRef) -> PlayerAttackOutcome {
+        let TargetRef::Actor(target_id) = target else {
+            return PlayerAttackOutcome::InvalidTarget;
+        };
+        if self.tick_count < self.player_next_attack_tick {
+            return PlayerAttackOutcome::Cooldown;
+        }
+        let Some(player) = self.actors.get(ActorId(PLAYER_ACTOR_ID)).cloned() else {
+            return PlayerAttackOutcome::InvalidTarget;
+        };
+        let Some(mob) = self.actors.get(target_id).cloned() else {
+            return PlayerAttackOutcome::InvalidTarget;
+        };
+        if mob.kind != ActorKind::Monster || mob.faction != Faction::Hostile || mob.map_id != player.map_id {
+            return PlayerAttackOutcome::InvalidTarget;
+        }
+        let dist = chebyshev_distance(player.x, player.y, mob.x, mob.y);
+        if dist > MELEE_RANGE_TILES {
+            return PlayerAttackOutcome::OutOfRange;
+        }
+        self.player_next_attack_tick = self.tick_count.saturating_add(PLAYER_ATTACK_COOLDOWN_TICKS);
+        let remaining_hp = {
+            let entry = self.actors.get_mut(target_id).expect("mob exists");
+            let vitals = entry.vitals.as_mut().expect("mob has vitals");
+            vitals.hp = vitals.hp.saturating_sub(SYNTHETIC_TEST_PLAYER_DAMAGE);
+            vitals.hp
+        };
+        self.threats
+            .entry(target_id)
+            .or_default()
+            .add_threat(player.id, u64::from(SYNTHETIC_TEST_PLAYER_DAMAGE));
+        if remaining_hp == 0 {
+            self.actors.remove(target_id);
+            self.threats.remove(&target_id);
+            if self.synthetic_mob_id == Some(target_id) {
+                self.synthetic_mob_id = None;
+                self.mob_respawn_at_tick = Some(self.tick_count.saturating_add(MOB_RESPAWN_TICKS));
+            }
+            let drop_id = self.next_drop_id;
+            self.next_drop_id = self.next_drop_id.saturating_add(1);
+            let drop = GroundDrop {
+                id: drop_id,
+                map_id: mob.map_id,
+                item_id: SYNTHETIC_TEST_LOOT_ITEM_ID,
+                count: 1,
+                x: mob.x,
+                y: mob.y,
+            };
+            self.ground_drops.insert(drop.id, drop);
+            PlayerAttackOutcome::Killed {
+                target_id: target_id.0,
+                damage: SYNTHETIC_TEST_PLAYER_DAMAGE,
+                drop,
+            }
+        } else {
+            PlayerAttackOutcome::Hit {
+                target_id: target_id.0,
+                damage: SYNTHETIC_TEST_PLAYER_DAMAGE,
+                remaining_hp,
+            }
+        }
+    }
+
+    /// Picks up a dropped item atomically so duplicate pickup requests fail.
+    pub fn pickup_ground_drop(&mut self, drop_id: u32) -> Result<GroundDrop, &'static str> {
+        let Some(player) = self.actors.get(ActorId(PLAYER_ACTOR_ID)) else {
+            return Err("player not active");
+        };
+        let Some(drop) = self.ground_drops.get(&drop_id).copied() else {
+            return Err("drop not found");
+        };
+        if drop.map_id != player.map_id {
+            return Err("drop on different map");
+        }
+        if chebyshev_distance(player.x, player.y, drop.x, drop.y) > LOOT_PICKUP_RANGE_TILES {
+            return Err("drop out of range");
+        }
+        Ok(self.ground_drops.remove(&drop_id).expect("drop existed"))
+    }
+
+    fn tick_synthetic_encounter(&mut self) {
+        // Respawn dead synthetic mob after cooldown.
+        if self.synthetic_mob_id.is_none() {
+            if let Some(at) = self.mob_respawn_at_tick {
+                if self.tick_count >= at {
+                    if let Some(mob) = self.spawn_synthetic_test_mob() {
+                        let vitals = mob.vitals.expect("mob has vitals");
+                        self.pending_events.push(EncounterEvent::MobRespawned {
+                            actor_id: mob.id.0,
+                            mob_id: SYNTHETIC_TEST_MOB_ID,
+                            x: mob.x,
+                            y: mob.y,
+                            hp: vitals.hp,
+                            max_hp: vitals.max_hp,
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        let Some(mob_id) = self.synthetic_mob_id else {
+            return;
+        };
+        if self.tick_count < self.mob_next_action_tick {
+            return;
+        }
+        let Some(top_target) = self.threats.get(&mob_id).and_then(ThreatTable::top_target) else {
+            return;
+        };
+        let (Some(mob), Some(target)) = (
+            self.actors.get(mob_id).cloned(),
+            self.actors.get(top_target).cloned(),
+        ) else {
+            if let Some(t) = self.threats.get_mut(&mob_id) {
+                t.remove_actor(top_target);
+            }
+            return;
+        };
+        if mob.map_id != target.map_id {
+            if let Some(t) = self.threats.get_mut(&mob_id) {
+                t.remove_actor(top_target);
+            }
+            return;
+        }
+        let dist = chebyshev_distance(mob.x, mob.y, target.x, target.y);
+        if dist > AGGRO_RANGE_TILES {
+            if let Some(t) = self.threats.get_mut(&mob_id) {
+                t.clear();
+            }
+            return;
+        }
+        if dist <= MELEE_RANGE_TILES {
+            self.mob_next_action_tick = self.tick_count.saturating_add(MOB_ATTACK_COOLDOWN_TICKS);
+            let mut revived = false;
+            let remaining_hp = if let Some(entry) = self.actors.get_mut(top_target) {
+                if let Some(vitals) = entry.vitals.as_mut() {
+                    vitals.hp = vitals.hp.saturating_sub(SYNTHETIC_TEST_MOB_DAMAGE);
+                    if vitals.hp == 0 {
+                        revived = true;
+                        vitals.hp = vitals.max_hp;
+                        entry.x = PLAYER_SAFE_REVIVE_TILE.0;
+                        entry.y = PLAYER_SAFE_REVIVE_TILE.1;
+                    }
+                    vitals.hp
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            if revived {
+                if let Some(t) = self.threats.get_mut(&mob_id) {
+                    t.clear();
+                }
+                if let Some(m) = self.actors.get_mut(mob_id) {
+                    if let Some(v) = m.vitals.as_mut() {
+                        v.hp = v.max_hp;
+                    }
+                    m.x = SYNTHETIC_TEST_MOB_SPAWN.0;
+                    m.y = SYNTHETIC_TEST_MOB_SPAWN.1;
+                }
+            }
+            self.pending_events.push(EncounterEvent::MobAttackedPlayer {
+                attacker_id: mob_id.0,
+                target_id: top_target.0,
+                damage: SYNTHETIC_TEST_MOB_DAMAGE,
+                remaining_hp,
+                player_revived: revived,
+                revive_x: PLAYER_SAFE_REVIVE_TILE.0,
+                revive_y: PLAYER_SAFE_REVIVE_TILE.1,
+            });
+        } else {
+            // Chase one tile closer to top-threat target.
+            let dx = i16::from(target.x) - i16::from(mob.x);
+            let dy = i16::from(target.y) - i16::from(mob.y);
+            let nx = (i16::from(mob.x) + dx.signum()) as u8;
+            let ny = (i16::from(mob.y) + dy.signum()) as u8;
+            let dir = direction_degrees(dx.signum(), dy.signum());
+            if let Some(m) = self.actors.get_mut(mob_id) {
+                m.x = nx;
+                m.y = ny;
+                m.direction = (dir / 45) as u8;
+            }
+            self.mob_next_action_tick = self.tick_count.saturating_add(5);
+            self.pending_events.push(EncounterEvent::MobMoved {
+                actor_id: mob_id.0,
+                x: nx,
+                y: ny,
+                direction: dir,
+            });
+        }
     }
 
     /// Initializes a clean single-player session for the authenticated
@@ -700,12 +1044,31 @@ impl Simulation {
         while self.accumulated >= TICK_INTERVAL && fired < MAX_TICKS_PER_STEP {
             self.accumulated -= TICK_INTERVAL;
             self.tick_count = self.tick_count.saturating_add(1);
+            self.tick_synthetic_encounter();
             fired += 1;
         }
         if fired == MAX_TICKS_PER_STEP && self.accumulated >= TICK_INTERVAL {
             self.accumulated = Duration::ZERO;
         }
         fired
+    }
+}
+
+fn chebyshev_distance(x0: u8, y0: u8, x1: u8, y1: u8) -> u8 {
+    x0.abs_diff(x1).max(y0.abs_diff(y1))
+}
+
+fn direction_degrees(dx: i16, dy: i16) -> u16 {
+    match (dx, dy) {
+        (0, -1) => 0,
+        (1, -1) => 45,
+        (1, 0) => 90,
+        (1, 1) => 135,
+        (0, 1) => 180,
+        (-1, 1) => 225,
+        (-1, 0) => 270,
+        (-1, -1) => 315,
+        _ => 0,
     }
 }
 
@@ -724,6 +1087,185 @@ mod tests {
         assert_eq!(sim.step(Duration::from_secs(5)), MAX_TICKS_PER_STEP);
         assert_eq!(sim.tick_count(), 3 + MAX_TICKS_PER_STEP);
         assert_eq!(sim.step(Duration::from_millis(50)), 0);
+    }
+
+    #[test]
+    fn synthetic_mob_spawn_combat_loot_double_pickup_and_respawn() {
+        let mut sim = Simulation::new();
+        sim.enter_character(
+            SYNTHETIC_TEST_QUEST_MAP_ID,
+            62,
+            64,
+            0,
+            Some(Vitals {
+                hp: 86,
+                max_hp: 86,
+                mp: 40,
+                max_mp: 40,
+                sp: 40,
+                max_sp: 40,
+            }),
+        );
+        let mob = sim.spawn_synthetic_test_mob().expect("spawns mob");
+        assert_eq!(sim.spawn_synthetic_test_mob().unwrap().id, mob.id);
+        assert_eq!(mob.kind, ActorKind::Monster);
+        assert!(
+            (FIRST_MOB_ACTOR_ID..=LAST_MOB_ACTOR_ID).contains(&mob.id.0),
+            "mob actor ID {} must be in 2017 client ActorMob range",
+            mob.id.0
+        );
+
+        // Out of range check.
+        sim.sync_player_position(SYNTHETIC_TEST_QUEST_MAP_ID, 75, 75, 0);
+        assert_eq!(
+            sim.player_attack(TargetRef::Actor(mob.id)),
+            PlayerAttackOutcome::OutOfRange
+        );
+
+        // Move adjacent and hit 3 times respecting cooldown.
+        sim.sync_player_position(SYNTHETIC_TEST_QUEST_MAP_ID, 62, 64, 0);
+        assert_eq!(
+            sim.player_attack(TargetRef::Actor(mob.id)),
+            PlayerAttackOutcome::Hit {
+                target_id: mob.id.0,
+                damage: 10,
+                remaining_hp: 20,
+            }
+        );
+        assert_eq!(
+            sim.player_attack(TargetRef::Actor(mob.id)),
+            PlayerAttackOutcome::Cooldown
+        );
+        for _ in 0..PLAYER_ATTACK_COOLDOWN_TICKS {
+            sim.step(TICK_INTERVAL);
+        }
+        assert_eq!(
+            sim.player_attack(TargetRef::Actor(mob.id)),
+            PlayerAttackOutcome::Hit {
+                target_id: mob.id.0,
+                damage: 10,
+                remaining_hp: 10,
+            }
+        );
+        for _ in 0..PLAYER_ATTACK_COOLDOWN_TICKS {
+            sim.step(TICK_INTERVAL);
+        }
+        let drop = match sim.player_attack(TargetRef::Actor(mob.id)) {
+            PlayerAttackOutcome::Killed {
+                target_id,
+                damage,
+                drop,
+            } => {
+                assert_eq!(target_id, mob.id.0);
+                assert_eq!(damage, 10);
+                drop
+            }
+            other => panic!("expected Killed, got {other:?}"),
+        };
+        assert_eq!(sim.synthetic_mob_id(), None);
+        assert_eq!(drop.item_id, SYNTHETIC_TEST_LOOT_ITEM_ID);
+        assert_eq!(drop.count, 1);
+        assert!(
+            drop.id >= FIRST_ITEM_DROP_ACTOR_ID,
+            "drop actor ID {} must be in 2017 client ActorItem range",
+            drop.id
+        );
+
+        // Pickup succeeds once, second pickup fails.
+        assert_eq!(sim.pickup_ground_drop(drop.id).unwrap(), drop);
+        assert!(sim.pickup_ground_drop(drop.id).is_err());
+
+        // Mob respawns after MOB_RESPAWN_TICKS.
+        sim.drain_encounter_events();
+        for _ in 0..MOB_RESPAWN_TICKS {
+            sim.step(TICK_INTERVAL);
+        }
+        assert!(sim.synthetic_mob_id().is_some());
+        let events = sim.drain_encounter_events();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EncounterEvent::MobRespawned { .. })));
+
+        // Reset session clears mob, drops, and pending events.
+        sim.reset_session();
+        assert_eq!(sim.synthetic_mob_id(), None);
+        assert!(sim.drain_encounter_events().is_empty());
+    }
+
+    #[test]
+    fn synthetic_mob_retaliates_chases_leashes_and_revives_player() {
+        let mut sim = Simulation::new();
+        sim.enter_character(
+            SYNTHETIC_TEST_QUEST_MAP_ID,
+            62,
+            64,
+            0,
+            Some(Vitals {
+                hp: 10,
+                max_hp: 86,
+                mp: 40,
+                max_mp: 40,
+                sp: 40,
+                max_sp: 40,
+            }),
+        );
+        let mob = sim.spawn_synthetic_test_mob().unwrap();
+        assert!(matches!(
+            sim.player_attack(TargetRef::Actor(mob.id)),
+            PlayerAttackOutcome::Hit { .. }
+        ));
+        // Wait for mob melee retaliation (6 dmg -> 4 HP).
+        sim.step(TICK_INTERVAL);
+        let events = sim.drain_encounter_events();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EncounterEvent::MobAttackedPlayer {
+                damage: 6,
+                remaining_hp: 4,
+                player_revived: false,
+                ..
+            }
+        )));
+        // Move to distance 5 (> melee 3, <= aggro 8) so mob chases.
+        sim.sync_player_position(SYNTHETIC_TEST_QUEST_MAP_ID, 68, 65, 0);
+        for _ in 0..MOB_ATTACK_COOLDOWN_TICKS {
+            sim.step(TICK_INTERVAL);
+        }
+        assert!(sim
+            .drain_encounter_events()
+            .iter()
+            .any(|e| matches!(e, EncounterEvent::MobMoved { .. })));
+
+        // Move back next to mob so next attack downs and safely revives player.
+        let m = sim.actors.get(mob.id).unwrap();
+        sim.sync_player_position(SYNTHETIC_TEST_QUEST_MAP_ID, m.x, m.y, 0);
+        for _ in 0..MOB_ATTACK_COOLDOWN_TICKS {
+            sim.step(TICK_INTERVAL);
+        }
+        assert!(sim.drain_encounter_events().iter().any(|e| matches!(
+            e,
+            EncounterEvent::MobAttackedPlayer {
+                remaining_hp: 86,
+                player_revived: true,
+                ..
+            }
+        )));
+        assert_eq!(sim.threats.get(&mob.id).unwrap().top_target(), None);
+
+        // Re-aggro and leash beyond AGGRO_RANGE_TILES.
+        sim.sync_player_position(SYNTHETIC_TEST_QUEST_MAP_ID, 62, 64, 0);
+        for _ in 0..PLAYER_ATTACK_COOLDOWN_TICKS {
+            sim.step(TICK_INTERVAL);
+        }
+        assert!(matches!(
+            sim.player_attack(TargetRef::Actor(mob.id)),
+            PlayerAttackOutcome::Hit { .. }
+        ));
+        sim.sync_player_position(SYNTHETIC_TEST_QUEST_MAP_ID, 90, 90, 0);
+        for _ in 0..MOB_ATTACK_COOLDOWN_TICKS {
+            sim.step(TICK_INTERVAL);
+        }
+        assert_eq!(sim.threats.get(&mob.id).unwrap().top_target(), None);
     }
 
     #[test]

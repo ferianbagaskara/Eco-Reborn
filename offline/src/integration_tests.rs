@@ -165,10 +165,9 @@ fn headless_three_service_flow() {
             "opcode {opcode:04x}"
         );
     }
-    assert_eq!(
-        map_client.request(0x11fe, &[]),
-        [make_packet(0x1239, &[0, 0, 0, 16, 1, 164])]
-    );
+    let loaded = map_client.request_n(0x11fe, &[], 2);
+    assert_eq!(loaded[0], make_packet(0x1239, &[0, 0, 0, 16, 1, 164]));
+    assert_eq!(opcode(&loaded[1]), 0x1220);
     let movement = [0xff, 0xce, 0, 150, 0, 90, 0, 7];
     let moved = map_client.request(0x11f8, &movement);
     assert_eq!(opcodes(&moved), [0x11f9]);
