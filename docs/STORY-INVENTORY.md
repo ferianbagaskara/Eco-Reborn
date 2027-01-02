@@ -93,6 +93,46 @@ The [2017 emulator](https://github.com/cm-MMK-2/EcoServerEmulator) primarily dec
 5. Map the first real Story Field (Fareast/East Dungeon/Emil): capture ID, map, actor group, quest objectives, supported gates, enemy waves, sync and exit/return. Keep separately proven original data versus inferred/unknown behavior. The actual local archive and live protocol are not available to cloud-only research; report the precise gaps rather than guessing.
 6. Report the evidence and propose one small source/native acceptance slice. No native launch or publication automatically follows a read-only audit. Progress toward the story requires phase-specific tests and separate owner approval for actual native tests.
 
+## Phase 1A Local Client-Data Audit Results (2027-01-02)
+
+Performed read-only against the unmodified trusted reference client (`E:\Game\ECO\eco_jp`), with zero client launches, zero gameplay edits, and zero raw exported data committed.
+
+- **Archive integrity (`offline/translations/source-archives.json`):** `4/4` SHA-256 hashes matched exactly (`table.hed`, `table.dat`, `text.hed`, `text.dat`).
+- **Export & metadata audit (`Export-ClientText.rs` → git-ignored `offline/translations/build/story-audit-ref-2017` → `Audit-StoryData.py`):** `182` table entries and `1` text entry exported. `Audit-StoryData.py` exited `0` with `audit_complete=True`, **`24/24` allowlisted tables parsed** (`18,838,685` bytes, CP932). Notable row counts (nonblank records): `naviinfo_category.csv` `26`, `naviinfo.csv` `2,008`, `storyfield_capture.csv` `31`, `storyfield_castinfo.csv` `297`, `storyfield_talk.csv` `708`, `storyfield_map_wall.csv` `96`, `sync_data.csv` `46`, `combat_npc.csv` `577`, `npc.csv` `7,700`, `npc2.csv` `3,157`, `npcgrp.csv` `940`, `mapname.csv` `1,478`, `map_info.csv` `381`, `sub_map_tbl.csv` `540`, `autorun_submap.csv` `1,266`, `monster.csv` `5,708`, `quest.csv` `1,357`, `item.csv` `8,908` (plus `item2..7.csv`).
+- **34 opening rows mapped in [story-source-index.csv](story-source-index.csv)** (all `runtime_status=not_verified`, remaining `818` rows remain `source_indexed_only`).
+
+### Confirmed vs. ambiguous vs. missing crosswalk
+
+| Opening stage | Evidence status | Verified IDs & locations | Ambiguous / missing gaps |
+|---|---|---|---|
+| Dream introduction (`Tutorial01:con:001`, `sce:001`, `sub:001..008`) | **Ambiguous** | Maps `30203000`/`30203001`/`30203002` with narrator NPCs `18001632`/`18001633`/`18001634` at `(15,20)` (DEM route is separate: `navi:10201210`, map `30203003`, NPC `11002162`) | Exact race-to-map assignment across `30203000..30203002`; starter weapon grant & stat-allocation script are server-side and absent from `table.hed` |
+| Amis's Flying Garden (`Tutorial01:obj:001`, `sce:002`) | **Confirmed (IDs)** | `navi:10201900` (`cat=1 ev=6.1`), map `20081002`, Amis `18001619` `(13,19)`, helm `18001792` `(12,23)`, return marker Uptown `10023000` `(94,135)` | Exact warp/portal trigger coordinates and server-side dialogue lines |
+| East Drawbridge (`Tutorial01:obj:002`, `sce:003`) | **Confirmed (IDs)** | `navi:10201910`/`10201920`, Uptown `10023000` `(222,126)` → East Drawbridge `10023100` `(226,127)`, Dark Feather Alma `18001641` (companion `18001642` at `(227,127)`) | Server-side dialogue & cutscene sequencing |
+| First Crawler hunt (`Tutorial01:obj:003`, `sce:004..006`) | **Ambiguous** | `navi:10201930`, `quest:10032037` (`type=1`, unlimited time), Eastern Plains `10025000`, Crawler `mob:10050000` (Lv 1, insect) | Chitin item ID ambiguous between `10007500` (`FOOD`) and `10007580` (quest `NONE`); server spawn counts/coordinates, drop rates, and quest reward table missing from client tables |
+| Chitin handover (`Tutorial01:obj:004`, `sce:007`, `sub:009..010`) | **Ambiguous** | `navi:10201940`, `quest:10032037`, `10023100` Dark Feather Alma `18001641` `(226,127)` | Exact Chitin ID (`10007500` vs `10007580`) and reward table unconfirmed |
+| Downtown & tavern errand (`Tutorial01:obj:005..006`, `sce:008..009`) | **Confirmed / Ambiguous** | `navi:10201950` Downtown `10024000` Alma `18001644` `(182,130)`; `navi:10201960` Alma `18001646` `(208,127)` | Tavern interior map ID ambiguous among `30010000`, `50109000`, `50245000` |
+| Return to Amis (`Tutorial01:obj:007`, `sce:010`) | **Confirmed (IDs)** | `navi:10201970` (`done=1`), Uptown `10023000` `(94,135)` → `20081002` Amis `18001619` | Lesson 02 unlock flag and reward grant are server-side |
+| Fareast City & Chapter 1 start (`MainStory01:obj:001`, `sce:017`) | **Confirmed (IDs)** | `navi:10011540` (`cat=5 ev=1.1`), Fareast City `10057000`, Emil `11004725` `(250,112)` | Original Lv 50 unlock gate enforced server-side (document any solo adaptation) |
+| First Story Field (`MainStory01:obj:002`, `sce:018`) | **Ambiguous** | `navi:10011541`, capture `1000000` (Lv 50–55, 120m, sync `100055`, ally `combat_npc:401` Emil, `3` `castinfo` rows), East Dungeon `120002000` | `storyfield_talk` has `0` rows for `1000000`; exact instance map/wall linkage (`100000000`/`100000010`) and enemy wave scripts are server-side |
+| Post-field report (`MainStory01:obj:003`, `sce:019`) | **Confirmed (IDs)** | `navi:10011542` Emil `11004725` at `10057000` `(250,112)` → `navi:10011550` Marsha `11004748` at `10054000` `(158,140)` | Server-side transition flags and dialogue |
+
+**All 15 main Story Field capture IDs confirmed in `storyfield_capture.csv`:** `1000000`–`1000014` (`1000000`–`1000004` Chapter 1, Lv 50–90 sync; `1000005`–`1000008` Chapter 2, Lv 90 sync; `1000009`–`1000010` Chapter 3, Lv 105 sync; `1000011`–`1000014` Chapter 4, rebirthed Lv 65/85/110 sync). Note that `storyfield_map_wall.csv` references `100000000`/`100000010` etc., while `mapname.csv` labels `100000000` differently — treat Story Field instance map IDs as unresolved until runtime evidence confirms them.
+
+**Key missing server-side evidence (not stored in client `table.hed`):** general NPC dialogue scripts, exact portal/warp destination coordinates, monster spawn tables/drop rates, quest reward definitions, exact Dream race-to-map assignment, and Story Field wave scripts.
+
+### Concrete Phase 1B Implementation Plan
+
+1. **Phase 1B-1 — Opening maps, warp seam & Dream Intro (`Tutorial01:con:001`, `sce:001`):**
+   - Load required opening map geometry (`30203000`, `20081002`, `10023000`, `10023100`, `10025000`, `10024000`) selectively (no bulk import of all 747 maps).
+   - Verify and wire the native map-change warp packet sequence (checklist §1.D) and a minimal SQLite-backed story-node/flag table (atomic, forward-migrated with `VACUUM INTO` backup).
+   - Implement Dream narrator scene (`18001632` at `(15,20)` placeholder-labeled until race-to-map confirmed), starter equipment display, and stat-allocation checkpoint → wake in Amis's Flying Garden `20081002`.
+2. **Phase 1B-2 — Amis Lesson 01 hunt (`Tutorial01:obj:001..003`):**
+   - Wire Amis `18001619` and helm `18001792` on `20081002` → Uptown `10023000` → East Drawbridge `10023100` (`18001641`).
+   - Wire `quest:10032037` acceptance, Crawler (`10050000`) spawn/combat on `10025000` (using verified `ActorMob` range `10000..=19999`), 5-kill progression, and Chitin drop (confirm `10007580` quest item vs `10007500` food item before locking reward/handover).
+3. **Phase 1B-3 — Handover, Downtown errand & Lesson 01 completion (`Tutorial01:obj:004..007`):**
+   - Implement exact-once Chitin handover at `18001641`, Downtown `10024000` (`18001644`/`18001646`) & tavern interior errand (verify `30010000` vs `50109000`/`50245000`), and return to Amis `18001619` unlocking Lesson 02 (`done=1`).
+   - Run source tests, loopback tests, and one separately approved native playthrough (relog at checkpoints, failure recovery, duplicate-reward prevention, and optional `10002800` Apple display re-check).
+
 ## Effort model (planning only)
 
 The measured source corpus and missing runtime systems suggest roughly 365–760 focused integrated engineering/testing hours for the core campaign with all central narrative branches, assuming the local source crosswalk is useful and only necessary mechanics are restored. This is a broad estimate, not a deadline or a count of human/AI compute hours. At 20 hours/week it is 18–38 weeks, at 30 hours/week 12–25 weeks. The first genuine opening may be available much earlier (days to two weeks after audit and prerequisites), and should recalibrate the estimate. Exclude broad MMO recreation, all race/job parity, optional lore, custom companion system and full text translation from this estimate. Preserve the plot, important original scenes and ending; simplify grind via documented solo adaptations. Use the PRD milestone acceptance, not this time range, to define done.
