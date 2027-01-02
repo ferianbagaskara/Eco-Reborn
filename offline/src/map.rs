@@ -135,25 +135,65 @@ pub fn logout(result: u8) -> Vec<u8> {
     packet(0x0020, &[result])
 }
 
-/// SagaECO's reply for an event with no loaded script: open the event, show one
-/// NPC message with the talk motion (131), then close the message and event.
-// TODO: every NPC and portal event gets this notice until event content is ported.
-pub fn event_unavailable(event_id: u32) -> Vec<Vec<u8>> {
+/// 2017 `eco.exe` v1.239.0.1 NPC dialogue sequence verified from read-only
+/// disassembly (`0x8260fa..0x8263ad`, `0x82730e..0x82737a`): open the event
+/// (`0x05dc`), acknowledge `0x05e6` (`0x05e7`, clearing pending lock
+/// `0x902df70` at `0x85f2d0` so subsequent NPC clicks are sent), set current
+/// event (`0x05e8`), reset the message buffer (`0x03f7`, 0 bytes), append one
+/// `0x03f8` message per line (`u32 event_id`, `u16 num=1`, UTF-8 `tstr` line
+/// `<= 251` bytes, `u16 motion`, UTF-8 `tstr` title `<= 47` bytes, `u32 extra=0`),
+/// flush the buffer (`0x03fa`, 0 bytes), then end the event (`0x05dd`, 0 bytes).
+pub fn npc_dialogue(
+    event_id: u32,
+    title: &str,
+    lines: &[&str],
+    motion: u16,
+) -> io::Result<Vec<Vec<u8>>> {
+    if lines.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC dialogue requires at least one line",
+        ));
+    }
+    if title.bytes().any(|b| b == 0) || title.len() > 47 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC dialogue title must be <= 47 bytes without NUL",
+        ));
+    }
     let mut current = event_id.to_be_bytes().to_vec();
     current.extend_from_slice(&[0; 4]);
-    let mut message = event_id.to_be_bytes().to_vec();
-    message.push(1);
-    put_tstr(&mut message, "This isn't available offline yet.");
-    put_u16(&mut message, 131);
-    put_tstr(&mut message, "");
-    vec![
-        packet(0x05dc, &[]),
-        packet(0x05e8, &current),
-        packet(0x03f8, &[]),
-        packet(0x03f7, &message),
-        packet(0x03f9, &[]),
-        packet(0x05dd, &[]),
-    ]
+    let mut packets = Vec::with_capacity(lines.len() + 6);
+    packets.push(packet(0x05dc, &[]));
+    packets.push(packet(0x05e7, &current));
+    packets.push(packet(0x05e8, &current));
+    packets.push(packet(0x03f7, &[]));
+    for line in lines {
+        if line.bytes().any(|b| b == 0) || line.len() > 251 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NPC dialogue line must be <= 251 bytes without NUL",
+            ));
+        }
+        let mut message = event_id.to_be_bytes().to_vec();
+        put_u16(&mut message, 1);
+        put_tstr(&mut message, line);
+        put_u16(&mut message, motion);
+        put_tstr(&mut message, title);
+        put_u32(&mut message, 0);
+        packets.push(packet(0x03f8, &message));
+    }
+    packets.push(packet(0x03fa, &[]));
+    packets.push(packet(0x05dd, &[]));
+    Ok(packets)
+}
+
+/// SagaECO's reply for an event with no loaded script: open the event, show one
+/// NPC message with the talk motion (131), then close the message and event.
+// TODO: every NPC and portal event without a loaded entry gets this notice until event content is ported.
+pub fn event_unavailable(event_id: u32) -> Vec<Vec<u8>> {
+    npc_dialogue(event_id, "", &["This isn't available offline yet."], 131)
+        .expect("static unavailable notice fits tstr")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -682,15 +722,71 @@ mod tests {
             .iter()
             .map(|p| u16::from_be_bytes([p[2], p[3]]))
             .collect::<Vec<_>>();
-        assert_eq!(opcodes, [0x05dc, 0x05e8, 0x03f8, 0x03f7, 0x03f9, 0x05dd]);
-        assert_eq!(&replies[1][4..], &[0, 0xa7, 0xd9, 0x5b, 0, 0, 0, 0]);
-        let message = &replies[3][4..];
-        assert_eq!(&message[..5], &[0, 0xa7, 0xd9, 0x5b, 1]);
+        assert_eq!(
+            opcodes,
+            [0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05dd]
+        );
+        assert_eq!(
+            &replies[1][4..],
+            &[0, 0xa7, 0xd9, 0x5b, 0, 0, 0, 0],
+            "0x05e7 acknowledges 0x05e6 and clears pending lock"
+        );
+        assert_eq!(&replies[2][4..], &[0, 0xa7, 0xd9, 0x5b, 0, 0, 0, 0]);
+        assert!(replies[3][4..].is_empty(), "0x03f7 resets message buffer");
+        let message = &replies[4][4..];
+        assert_eq!(&message[..6], &[0, 0xa7, 0xd9, 0x5b, 0, 1]);
         let text = "This isn't available offline yet.";
-        assert_eq!(message[5] as usize, text.len() + 1);
-        assert_eq!(&message[6..6 + text.len()], text.as_bytes());
-        let tail = &message[6 + text.len()..];
-        assert_eq!(tail, &[0, 0, 131, 1, 0]);
+        assert_eq!(message[6] as usize, text.len() + 1);
+        assert_eq!(&message[7..7 + text.len()], text.as_bytes());
+        let tail = &message[7 + text.len()..];
+        assert_eq!(tail, &[0, 0, 131, 1, 0, 0, 0, 0, 0]);
+        assert!(replies[5][4..].is_empty(), "0x03fa flushes message buffer");
+        assert!(replies[6][4..].is_empty(), "0x05dd ends event");
+    }
+
+    #[test]
+    fn npc_dialogue_encodes_title_lines_and_motion() {
+        let replies = npc_dialogue(11_001_738, "Rebirth Test", &["Line one.", "Line two."], 131)
+            .unwrap();
+        let opcodes = replies
+            .iter()
+            .map(|p| u16::from_be_bytes([p[2], p[3]]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            opcodes,
+            [0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03f8, 0x03fa, 0x05dd]
+        );
+        assert_eq!(
+            &replies[1][4..],
+            &[11_001_738u32.to_be_bytes(), 0u32.to_be_bytes()].concat()
+        );
+        let first = &replies[4][4..];
+        assert_eq!(&first[..4], &11_001_738u32.to_be_bytes());
+        assert_eq!(&first[4..6], &1u16.to_be_bytes());
+        assert_eq!(first[6] as usize, "Line one.".len() + 1);
+        assert_eq!(&first[7..7 + "Line one.".len()], b"Line one.");
+        let tail = &first[7 + "Line one.".len()..];
+        assert_eq!(&tail[..3], &[0, 0, 131]);
+        assert_eq!(tail[3] as usize, "Rebirth Test".len() + 1);
+        assert_eq!(&tail[4..4 + "Rebirth Test".len() + 1], b"Rebirth Test\0");
+        assert_eq!(&tail[4 + "Rebirth Test".len() + 1..], &[0, 0, 0, 0]);
+
+        let second = &replies[5][4..];
+        assert_eq!(&second[7..7 + "Line two.".len()], b"Line two.");
+    }
+
+    #[test]
+    fn npc_dialogue_rejects_empty_lines_nul_and_oversized_text() {
+        assert!(npc_dialogue(11_001_738, "NPC", &[], 131).is_err());
+        assert!(npc_dialogue(11_001_738, "Bad\0Title", &["Hello"], 131).is_err());
+        assert!(npc_dialogue(11_001_738, "NPC", &["Bad\0Line"], 131).is_err());
+        let long_title = "a".repeat(48);
+        let long_line = "a".repeat(252);
+        assert!(npc_dialogue(11_001_738, &long_title, &["Hello"], 131).is_err());
+        assert!(npc_dialogue(11_001_738, "NPC", &[&long_line], 131).is_err());
+        let max_title = "a".repeat(47);
+        let max_line = "a".repeat(251);
+        assert!(npc_dialogue(11_001_738, &max_title, &[&max_line], 131).is_ok());
     }
 
     #[test]

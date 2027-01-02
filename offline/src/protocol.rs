@@ -56,6 +56,7 @@ pub struct Connection {
     cheats: crate::commands::Cheats,
     simulation: crate::sim::Simulation,
     snapshot: Option<crate::store::CharacterSnapshot>,
+    dialogues: crate::sim::DialogueTable,
 }
 
 enum Phase {
@@ -95,6 +96,7 @@ impl Connection {
             cheats: crate::commands::Cheats::default(),
             simulation: crate::sim::Simulation::new(),
             snapshot: None,
+            dialogues: crate::sim::DialogueTable::technical_test_dialogues(),
         }
     }
 
@@ -330,7 +332,16 @@ impl Connection {
                     return Err(invalid("event start requires an event ID"));
                 }
                 let event_id = u32::from_be_bytes(payload[..4].try_into().unwrap());
-                self.send_packets(&crate::map::event_unavailable(event_id))
+                let map_id = self.character.as_ref().map(|c| c.map_id).unwrap_or(0);
+                let _ = self.simulation.begin_npc_event(event_id);
+                let packets = match self.dialogues.lookup(map_id, event_id) {
+                    Some(spec) => {
+                        crate::map::npc_dialogue(event_id, spec.title, spec.lines, spec.motion)?
+                    }
+                    None => crate::map::event_unavailable(event_id),
+                };
+                let _ = self.simulation.finish_npc_event(event_id);
+                self.send_packets(&packets)
             }
             0x001f if self.role == ServerRole::Map && self.character.is_some() => {
                 let result = payload.first().copied().unwrap_or(0);
@@ -1417,6 +1428,7 @@ mod tests {
             cheats: crate::commands::Cheats::default(),
             simulation: crate::sim::Simulation::new(),
             snapshot: None,
+            dialogues: crate::sim::DialogueTable::technical_test_dialogues(),
         };
         assert_eq!(connection.next_input_size(&frame[..3]).unwrap(), None);
         assert_eq!(
@@ -1451,6 +1463,7 @@ mod tests {
             cheats: crate::commands::Cheats::default(),
             simulation: crate::sim::Simulation::new(),
             snapshot: None,
+            dialogues: crate::sim::DialogueTable::technical_test_dialogues(),
         };
         let mut bad_header = [0u8; 8];
         bad_header[..4].copy_from_slice(&32u32.to_be_bytes());
@@ -1760,6 +1773,7 @@ mod tests {
             cheats: crate::commands::Cheats::default(),
             simulation: crate::sim::Simulation::new(),
             snapshot: None,
+            dialogues: crate::sim::DialogueTable::technical_test_dialogues(),
         };
         let hash = salted_password_hash(12_345, "96e79218965eb72c92a549dd5a330112", 67_890);
         let response = relogin
@@ -2278,5 +2292,73 @@ mod tests {
         assert!(connection.simulation().actors.is_empty());
         assert!(connection.simulation().party.is_none());
         assert!(connection.snapshot().is_none());
+    }
+
+    #[test]
+    fn technical_test_npc_event_uses_map_scoped_dialogue_and_accepts_six_byte_payload() {
+        let (mut connection, store, key) = ready_connection();
+        connection.role = ServerRole::Map;
+        connection.maps = Some(test_maps());
+        let ch = map_test_character(&store);
+        assert_eq!(ch.map_id, 20_013_003);
+
+        let init = exchange(&mut connection, &key, 0x000a, &[1, 2]).unwrap();
+        let front = u32::from_be_bytes(init[2][4..8].try_into().unwrap());
+        let back = u32::from_be_bytes(init[2][8..12].try_into().unwrap());
+        let hash = salted_password_hash(front, "96e79218965eb72c92a549dd5a330112", back);
+        exchange(&mut connection, &key, 0x0010, &login_payload("test", &hash)).unwrap();
+        exchange(&mut connection, &key, 0x01fd, &[0, 0, 0, 0, 0, 0]).unwrap();
+        exchange(&mut connection, &key, 0x11fe, &[]).unwrap();
+
+        // Real 2017 client sends 6 bytes: event_id (u32 BE) + trailing u16.
+        let mut req_rebirth = 11_001_738u32.to_be_bytes().to_vec();
+        req_rebirth.extend_from_slice(&0u16.to_be_bytes());
+        assert_eq!(
+            exchange(&mut connection, &key, 0x05e6, &req_rebirth).unwrap(),
+            crate::map::npc_dialogue(
+                11_001_738,
+                "Rebirth Test",
+                &["Technical test room 20013003. NPC dialogue test active."],
+                131
+            )
+            .unwrap()
+        );
+        assert_eq!(connection.simulation().active_event(), None);
+        assert_eq!(connection.simulation().completed_events(), 1);
+
+        let mut req_masha = 11_000_153u32.to_be_bytes().to_vec();
+        req_masha.extend_from_slice(&0u16.to_be_bytes());
+        assert_eq!(
+            exchange(&mut connection, &key, 0x05e6, &req_masha).unwrap(),
+            crate::map::npc_dialogue(
+                11_000_153,
+                "Masha",
+                &["Technical test room 20013003. Masha dialogue test active."],
+                131
+            )
+            .unwrap()
+        );
+        assert_eq!(connection.simulation().completed_events(), 2);
+
+        // Unknown/unscripted event ID (90000000) keeps exact unavailable fallback.
+        let mut req_unknown = 90_000_000u32.to_be_bytes().to_vec();
+        req_unknown.extend_from_slice(&0u16.to_be_bytes());
+        assert_eq!(
+            exchange(&mut connection, &key, 0x05e6, &req_unknown).unwrap(),
+            crate::map::event_unavailable(90_000_000)
+        );
+        assert_eq!(connection.simulation().completed_events(), 3);
+
+        // Same event ID on a different map (10023000) must fall back (map-scoped).
+        connection.character.as_mut().unwrap().map_id = 10_023_000;
+        assert_eq!(
+            exchange(&mut connection, &key, 0x05e6, &req_rebirth).unwrap(),
+            crate::map::event_unavailable(11_001_738)
+        );
+
+        // Session reset clears event state.
+        connection.clear_session();
+        assert_eq!(connection.simulation().active_event(), None);
+        assert_eq!(connection.simulation().completed_events(), 0);
     }
 }

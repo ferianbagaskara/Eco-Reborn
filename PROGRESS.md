@@ -1,46 +1,48 @@
 # Eco-Reborn — progress & handoff
 
-Last evidence refresh: 2027-01-01. Source baseline: [main 0a07f3805491b41c8c2d2aa0bb8f3dedfa2120d9](https://github.com/ferianbagaskara/Eco-Reborn/commit/0a07f3805491b41c8c2d2aa0bb8f3dedfa2120d9) ([PR #2](https://github.com/ferianbagaskara/Eco-Reborn/pull/2), Phase 0B).
+Last evidence refresh: 2027-01-02. Source baseline: [main 8b894d3](https://github.com/ferianbagaskara/Eco-Reborn/commit/8b894d3) ([PR #2](https://github.com/ferianbagaskara/Eco-Reborn/pull/2), [PR #3](https://github.com/ferianbagaskara/Eco-Reborn/pull/3), [PR #4](https://github.com/ferianbagaskara/Eco-Reborn/pull/4), [PR #5](https://github.com/ferianbagaskara/Eco-Reborn/pull/5)).
 This file records observed evidence, not anticipated features. Product order lives in [PRD.md](PRD.md).
 
 ## Current milestone
 
 | Phase | Status |
 |---|---|
-| 0A — Source security baseline | Complete, source/mocks only; trusted real-client baseline **pending** |
-| 0B — Technical foundations | Complete, source-only; wire/UI validation outstanding |
-| 1 — First canonical opening slice | Next; live acceptance **[BLOCKED ON PHASE 0A]** |
+| 0A — Security, trust & first-run baseline | **§0 Complete** (verified native Windows baseline); §1 capability checks open per slice |
+| 0B — Technical foundations | Complete, source-only; wire/UI validation tracked in §1 |
+| 1 — First canonical opening slice | Next (starts with §1.A NPC dialogue & opening route evidence) |
 | 2 — Minimal 4-person AI party | Immediately after Phase 1 |
 | 3–4 — Early regions, main story, jobs/skills, party polish | Not started at this scope |
 | 5 — Optional systems | Deferred |
 
 ## Evidence at this baseline
 
-- GitHub verify [PR run 53140264671](https://github.com/ferianbagaskara/Eco-Reborn/actions/runs/53140264671) and [post-merge main run 53141739766](https://github.com/ferianbagaskara/Eco-Reborn/actions/runs/53141739766) completed successfully. Existing workflow covers locked builds/source tests (Linux + Windows), registry/advisory checks and Windows launcher tests using mocks/inert fixtures.
-- Independently reran `python -B offline/tools/Test-Source.py` with Rust 1.101.0 in a separate Linux checkout: **156 passed, 0 failed, 10 external-reference tests explicitly filtered**. Test-Source lists the excluded names; no external game data downloaded.
-- Neither CI nor these tests launches the original client or operates a real Windows firewall. The client's provenance, actual rendered behavior, English installation and native host isolation have not been verified by this evidence. Historical upstream play descriptions are not current-client confirmation.
+- **CI & source baseline:** PR #4 (`RemoteSigned` process-only startup, run `53207573853`) and PR #5 (`Enforced`/`ProfileInactive` firewall verification + static exit-code reporting, run `53222464703`) passed all 4 GitHub Actions jobs and merged to `main` (`8b894d3`). Prior baseline (`0a07f38`): `Test-Source.py` **156 passed, 0 failed, 10 external-reference tests filtered**.
+- **Native Phase 0A §0 baseline (2027-01-02, Windows standard user):**
+  - Trusted reference `E:\Game\ECO\eco_jp` acknowledged honestly; local manifest `offline/security/client-integrity.local.json` created (5 executable/script entries, git-ignored); playable `E:\Game\ECO\Eco-Reborn\eco_jp` passed `Assert-OfflineClientIntegrity` (`PLAYABLE_CLIENT_INTEGRITY_OK`).
+  - `eco_jp/server.lst` verified at `127.0.0.1:17831` (`server.lst.origin` preserved).
+  - `Repair Isolation.cmd` (UAC) exited `0`, promoted 6 canonical `ActiveStore` blocking rules (`0` `_Staged`), and standard-user `Set-RebornIsolation.ps1 Status` passed (`Complete isolation rule set is active.`); Defender and `Domain`/`Private`/`Public` profiles remain enabled; execution policy scopes remain `Undefined`.
+  - 3 isolated standard-user sessions (`1280×720` windowed via local uncommitted `offline/launcher-settings.txt`, `eco.ini` backed up to `offline/backups/eco.ini.bak`): login, character creation, map entry (`20013003`), movement (`210` `0x11f8` moves), save (`(62, 64)`), clean reload at the same spot, and re-save (`(63, 62)`) all exited `0` with `NON_LOOPBACK_TCP=0`, `UDP_COUNT=0`, `REMAINING_PROCS=0`.
+  - `eco_debug.py trace --all --summary-only` across 8 local trace files: `login` `C>S 13 / S>C 27` (`keepalive 22`), `map` `C>S 387 / S>C 431`, `world` `C>S 12 / S>C 27`, **`unanswered client opcodes: none`**. Local `ENABLED` marker removed afterward (raw traces remain local & git-ignored).
+  - `0x05e6` (`NpcEventStart`): **Verified live** (2027-01-02, isolated standard-user multi-click session on `20013003` after adding `S>C 0x05e7 [event_id, 0]` to clear pending lock `[0x902df70]` at `0x82730e` → `0x85f2d0`): 9/9 `C>S 0x05e6` clicks (`11000153` Masha → unscripted `13000309`/`11001781` → `11001738` Rebirth Test ×2 → unscripted `11001465`/`11000154` → `11000153` Masha repeat → `11001465` repeat) replied in `0–1 ms` with `0x05dc` → `0x05e7 [event_id, 0]` → `0x05e8 [event_id, 0]` → `0x03f7` → `0x03f8` → `0x03fa` → `0x05dd`; `17` `0x11f8` moves; `unanswered client opcodes: none`; `LAUNCHER_EXIT=0`, `NON_LOOPBACK_TCP=0`, `UDP_COUNT=0`, `REMAINING_PROCS=0`; tracing disabled afterward. Owner visually confirmed all dialogues appeared legibly, dismissed cleanly, and restored movement with no UI glitches.
+- **Open native findings:**
+  - `0x0fa5` (`BattleStatus`): arrives once before `0x11fe` (`UNKNOWN_OPCODE opcode=0x0fa5` logged pre-load) before normal `0x0fa6` handling post-load.
 
 | Area | Actual implementation / open boundary |
 |---|---|
-| Gate/Login/Map, login/slots/create/select, map entry, position and basic movement | Existing source/loopback prototype; current live client unknown. Technical maps 20013003 and 10023000 only; not a restored opening route. |
-| Tick and simulation | `main.rs::serve_with_idle_timeout` advances map ticks during idle/traffic; still handles one accepted connection at a time. `protocol.rs::Connection` owns simulation, snapshot, character lifecycle. |
-| Actors, party and movement | `sim.rs`: ActorRegistry reserves current player ID, TargetRef, ThreatTable, PartyState capacity 4, tick accumulator, PortalTable and swept movement helpers. Solo roster integration and reset/synchronization tested; portal and swept checks **not** fully wired into live packet path; no active companion AI. |
-| Save safety | `store.rs::Store::open` migrates existing v1–v9 saves to v10 with unique consistent SQLite VACUUM INTO backup under the save directory's backups subfolder; WAL, non-overwrite and failure tests. `character_snapshot` reads existing data into map session. Current snapshot is not generalized gameplay writes or rendered inventory/stats. |
-| Quest, monster, EXP and reward | Existing narrowly scoped CLI/test primitives in world.rs, quest.rs, quest_rewards.rs, progression.rs, starter_catalog.rs and store.rs. Not a full live encounter or story system. NPC/event wire fallback remains event_unavailable; inventory end marker and level-1 stat behavior remain. |
-| English | Reviewed pinned UI/item batches exist; source catalog and builder can be reused. Installed/rendered English, exact opening quest/dialogue, fonts and widths unverified. |
-| Security | Manifest, isolation, standard-user launcher, path and privacy checks retained; patched bundled SQLite in Cargo.lock. Actual trusted native run still on the owner-approved checklist. |
+| Gate/Login/Map, login/slots/create/select, map entry, position and basic movement | **Verified live** on 2017-08-31 JP client (`eco.exe` v1.239.0.1) in `1280×720` windowed mode (`20013003` technical test room only; not a restored opening route). |
+| Tick and simulation | `main.rs::serve_with_idle_timeout` advances map ticks during idle/traffic; single accepted connection per role. `protocol.rs::Connection` owns simulation, snapshot, character lifecycle. |
+| Actors, party and movement | `sim.rs`: ActorRegistry reserves current player ID, TargetRef, ThreatTable, PartyState capacity 4, tick accumulator, PortalTable and swept movement helpers. Portal and swept checks **not** wired into live packet path; no active companion AI. |
+| Save safety | `store.rs::Store::open` creates v10 SQLite save (verified live: `world.sqlite` `USER_VERSION=10`) with WAL-safe `VACUUM INTO` pre-migration backups. `character_snapshot` reads existing data into map session; not generalized gameplay writes or rendered inventory/stats. |
+| Quest, monster, EXP and reward | Narrow CLI/test primitives in world.rs, quest.rs, quest_rewards.rs, progression.rs, starter_catalog.rs and store.rs. Not a full live encounter or story system. Map-scoped synthetic technical-test NPC dialogue (`11000153` Masha, `11001738` Rebirth Test on `20013003`, plus `event_unavailable` fallback) is **both source-tested and verified live** on 2017 `eco.exe` v1.239.0.1 via `map::npc_dialogue` + `sim::DialogueTable` + `Simulation` event state (`Test-Source.py` **161 passed, 0 failed, 10 external-reference filtered**; `smoke.eco` 13/13, `up-town.eco` 22/22, `commands.eco` 21/21; 9/9 native multi-click session). |
+| English | **Installed / partial** (`Install-English.ps1 -ClientRoot eco_jp`, `changed_cells=6070, changed_members=4, archive_entries=182`; backup verified at `offline/backups/english-20270102-084113-1b0e779e85284570b225b5f8db1827d6`, reference `E:\Game\ECO\eco_jp` untouched; CRLF/LF checkout line-ending note on 33/45 pinned files, 0 content mismatches). 6m46s session ran cleanly (`409` moves, slot 0 `(63, 62) → (64, 66)`, `LAUNCHER_EXIT=0`, `NON_LOOPBACK_TCP=0`, `UDP_COUNT=0`), but owner reported **many Japanese words remain visible** (`strtable.csv` line 419, embedded images, `eco.exe` strings, XML, server dialogue). Slot-1 creation/reload on patched client not re-tested yet. |
+| Security | Manifest, isolation, standard-user launcher, `RemoteSigned` startup, `Enforced`+`ProfileInactive` validation, static exit-code reporting, path and privacy checks all **verified live** on Windows. |
 
-## Next slice: one opening sequence
+## Next slice: Phase 1 quest acceptance and progression
 
-**Immediate preferred next action: complete owner-approved Phase 0A setup.** Request the next approval in [checklist §0](docs/PHASE-0A-CHECKLIST.md#0-phase-0a-prerequisites-security--trust-gate): establish independent source trust → manifest → verify playable copy and loopback endpoint → approve repair and confirm isolation → separately approve isolated first run and baseline report. Do not mark any gate complete on the strength of an antivirus report or file hash alone. Each gated step requires its explicit approval; first-run completion is not a prerequisite to its own approval. Then proceed to the relevant Phase 1 capability checks, not every later capability at once.
-
-**Only while waiting on the owner/evidence: optional narrow source-only task** (actual capability work stays [BLOCKED ON PHASE 0A]):
-1. Read [quest-restoration](.agents/skills/quest-restoration/SKILL.md), [protocol-evidence](.agents/skills/protocol-evidence/SKILL.md) and [LORE.md §6](docs/LORE.md#6-opening-story-vertical-slice-anchor-phase-1). Identify the exact opening route evidence needed; record unresolved map/NPC/quest/reward/monster IDs rather than assigning arbitrary ones. No external protected content fetch.
-2. Trace the existing event → quest → combat/reward → warp → relog seams. Choose the **first missing source-verifiable interaction** needed for that route, not a new whole system. Reuse the current snapshot, simulation and quest/store code. Before editing, state one failing focused regression and the minimum source change; wire a protocol change only when packet evidence supports it. Otherwise validate a synthetic domain path independent of wire bytes.
-3. Integrate narrowly toward PRD Phase 1 acceptance. Introduce one throwaway-save opening scenario when the required mechanics exist. A synthetic technical scenario must stay labelled synthetic; no story-restored claim.
-4. Once the owner separately clears the client gate, verify those exact interactions in native order, resolve real-client blockers, then complete the opening slice **before** moving to the minimal companion prototype. Keep the four-person architecture, not full party features, in Phase 1.
-
-Current blocker: exact 2017 opening route/IDs/text and native event/quest/combat/inventory/warp behavior are unconfirmed. Owner-approved native setup is the priority; optional source-only work can establish a narrow tested seam while waiting, but cannot resolve missing live evidence by guessing.
+1. **PR review & approval:** Publish the reviewed 6-file NPC dialogue PR (`PROGRESS.md`, `docs/PHASE-0A-CHECKLIST.md`, `offline/src/map.rs`, `offline/src/sim.rs`, `offline/src/protocol.rs`, `offline/src/autotest.rs`; excluding local `offline/launcher-settings.txt`) after owner approval.
+2. **Quest acceptance and progression (§1.A `Select` choice menu + §1.F):** Verify exact 2017 `eco.exe` v1.239.0.1 wire formats for NPC choice menus and quest window/acceptance/update/turn-in opcodes alongside existing `quest.rs` / `quest_rewards.rs` / `store.rs` primitives before wiring a minimal playable quest loop.
+3. **English UI gap review (separate, Track B):** Investigate why many Japanese words remained visible (e.g., `strtable.csv` line 419 boundary, server-side dialogue, XML tables, baked images, `eco.exe` strings). Do not touch client binaries.
+4. Keep `offline/launcher-settings.txt` (`display = windowed`) local and uncommitted. No bulk map import, no commit/push without approval, and no invented story.
 
 ## Update format (one compact entry per integrated slice)
 
