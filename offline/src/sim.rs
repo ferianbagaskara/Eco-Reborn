@@ -497,6 +497,65 @@ pub fn validate_swept_move(
     Ok(())
 }
 
+/// Origin marker distinguishing synthetic technical-test dialogues from
+/// verified canonical ECO story scripts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogueOrigin {
+    SyntheticTechnicalTest,
+}
+
+/// Map-scoped static NPC dialogue definition using the verified 6-packet
+/// `[0x05dc, 0x05e8, 0x03f8, 0x03f7, 0x03f9, 0x05dd]` exchange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NpcDialogueSpec {
+    pub map_id: u32,
+    pub event_id: u32,
+    pub title: &'static str,
+    pub lines: &'static [&'static str],
+    pub motion: u16,
+    pub origin: DialogueOrigin,
+}
+
+/// Table of map-scoped NPC dialogues.
+#[derive(Clone, Debug, Default)]
+pub struct DialogueTable {
+    entries: BTreeMap<(u32, u32), NpcDialogueSpec>,
+}
+
+impl DialogueTable {
+    /// Explicitly synthetic technical-test dialogues for two NPCs verified in
+    /// `eco_jp` `npc.csv` on map `20013003` (`11000153`, `11001738`).
+    /// NOT canonical opening story dialogue.
+    pub fn technical_test_dialogues() -> Self {
+        let mut entries = BTreeMap::new();
+        for spec in [
+            NpcDialogueSpec {
+                map_id: 20_013_003,
+                event_id: 11_000_153,
+                title: "Masha",
+                lines: &["Technical test room 20013003. Masha dialogue test active."],
+                motion: 131,
+                origin: DialogueOrigin::SyntheticTechnicalTest,
+            },
+            NpcDialogueSpec {
+                map_id: 20_013_003,
+                event_id: 11_001_738,
+                title: "Rebirth Test",
+                lines: &["Technical test room 20013003. NPC dialogue test active."],
+                motion: 131,
+                origin: DialogueOrigin::SyntheticTechnicalTest,
+            },
+        ] {
+            entries.insert((spec.map_id, spec.event_id), spec);
+        }
+        Self { entries }
+    }
+
+    pub fn lookup(&self, map_id: u32, event_id: u32) -> Option<&NpcDialogueSpec> {
+        self.entries.get(&(map_id, event_id))
+    }
+}
+
 /// Fixed-timestep map simulation core (source-side foundation).
 pub struct Simulation {
     tick_count: u64,
@@ -504,6 +563,8 @@ pub struct Simulation {
     pub actors: ActorRegistry,
     pub party: Option<PartyState>,
     pub threats: BTreeMap<ActorId, ThreatTable>,
+    active_event: Option<u32>,
+    completed_events: u64,
 }
 
 impl Default for Simulation {
@@ -520,6 +581,8 @@ impl Simulation {
             actors: ActorRegistry::new(),
             party: None,
             threats: BTreeMap::new(),
+            active_event: None,
+            completed_events: 0,
         }
     }
 
@@ -527,12 +590,42 @@ impl Simulation {
         self.tick_count
     }
 
-    /// Clears all session-scoped runtime state (actors, party, threat tables)
-    /// while preserving the monotonic simulation tick counter.
+    pub fn active_event(&self) -> Option<u32> {
+        self.active_event
+    }
+
+    pub fn completed_events(&self) -> u64 {
+        self.completed_events
+    }
+
+    /// Marks an NPC event active if no other event is currently in progress.
+    pub fn begin_npc_event(&mut self, event_id: u32) -> bool {
+        if self.active_event.is_some() {
+            return false;
+        }
+        self.active_event = Some(event_id);
+        true
+    }
+
+    /// Completes the active NPC event only when `event_id` matches.
+    pub fn finish_npc_event(&mut self, event_id: u32) -> bool {
+        if self.active_event == Some(event_id) {
+            self.active_event = None;
+            self.completed_events = self.completed_events.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears all session-scoped runtime state (actors, party, threat tables,
+    /// and NPC event state) while preserving the monotonic simulation tick counter.
     pub fn reset_session(&mut self) {
         self.actors = ActorRegistry::new();
         self.party = None;
         self.threats.clear();
+        self.active_event = None;
+        self.completed_events = 0;
     }
 
     /// Initializes a clean single-player session for the authenticated
@@ -893,5 +986,38 @@ mod tests {
             validate_swept_move(&two_corner_map, (0, 0), (1, 1)),
             Err(SweptMoveError::DiagonalCornerBlocked)
         );
+    }
+
+    #[test]
+    fn technical_test_dialogue_table_is_map_scoped_and_synthetic() {
+        let table = DialogueTable::technical_test_dialogues();
+        let masha = table.lookup(20_013_003, 11_000_153).unwrap();
+        assert_eq!(masha.title, "Masha");
+        assert_eq!(masha.origin, DialogueOrigin::SyntheticTechnicalTest);
+        let rebirth = table.lookup(20_013_003, 11_001_738).unwrap();
+        assert_eq!(rebirth.title, "Rebirth Test");
+        assert_eq!(rebirth.origin, DialogueOrigin::SyntheticTechnicalTest);
+        assert!(table.lookup(10_023_000, 11_000_153).is_none());
+        assert!(table.lookup(10_023_000, 11_001_738).is_none());
+        assert!(table.lookup(20_013_003, 90_000_000).is_none());
+    }
+
+    #[test]
+    fn simulation_npc_event_lifecycle_and_session_reset() {
+        let mut sim = Simulation::new();
+        assert_eq!(sim.active_event(), None);
+        assert_eq!(sim.completed_events(), 0);
+        assert!(sim.begin_npc_event(11_001_738));
+        assert_eq!(sim.active_event(), Some(11_001_738));
+        assert!(!sim.begin_npc_event(11_000_153));
+        assert!(!sim.finish_npc_event(11_000_153));
+        assert_eq!(sim.active_event(), Some(11_001_738));
+        assert!(sim.finish_npc_event(11_001_738));
+        assert_eq!(sim.active_event(), None);
+        assert_eq!(sim.completed_events(), 1);
+        assert!(sim.begin_npc_event(11_000_153));
+        sim.reset_session();
+        assert_eq!(sim.active_event(), None);
+        assert_eq!(sim.completed_events(), 0);
     }
 }
