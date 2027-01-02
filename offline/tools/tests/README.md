@@ -48,6 +48,10 @@ record never marks it as played. Rows marked `verified_by=user` survive regenera
 | Script checker | missing monster references, `Warp` destinations missing from the map list | reachability, quest chains, dynamic destinations |
 | Headless bot | login, character create/select, map entry, movement, saved position | rendered client behaviour, combat, NPCs |
 
+## Final-era story data (separate read-only audit)
+
+`python -B offline/tools/Audit-StoryData.py --source <export-root>` audits allowlisted client table metadata, not raw content or runtime state. Use the existing authorized local exporter first; see [story data mapping](../../../docs/STORY-INVENTORY.md#local-client-data-audit-what-to-map-first). The fixture-only regression runs in the existing verify workflow on Windows and Linux. No game files are needed for those tests.
+
 ## Individual checks
 
 ```powershell

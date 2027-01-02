@@ -4,7 +4,7 @@ Build a private offline game, not an MMORPG. Preserve the 2017-08-31 JP client (
 
 ## Start here
 
-Read [PROGRESS.md](PROGRESS.md) first (verified status, current slice, next action); inspect git status and only the files relevant to that slice. Read [PRD.md](PRD.md) when changing scope/order, [DESIGN.md](DESIGN.md) when changing architecture or persistence, and [LORE.md](docs/LORE.md) when restoring story. Historical upstream plans are reference, not another roadmap.
+Read [PROGRESS.md](PROGRESS.md) first (verified status, current slice, next action); inspect git status and only the files relevant to that slice. Read [PRD.md](PRD.md) when changing scope/order, [DESIGN.md](DESIGN.md) when changing architecture or persistence, and [LORE.md](docs/LORE.md) when restoring story; read [STORY-INVENTORY.md](docs/STORY-INVENTORY.md) for final-era data mapping, objective/scene evidence and story coverage. Historical upstream plans are reference, not another roadmap.
 
 ## Hard boundaries
 
@@ -12,7 +12,7 @@ Read [PROGRESS.md](PROGRESS.md) first (verified status, current slice, next acti
 - **Client and firewall gate:** Follow [Phase 0A §0](docs/PHASE-0A-CHECKLIST.md#0-phase-0a-prerequisites-security--trust-gate) and [security instructions](offline/security/README.md) in sequence. With explicit approval, perform only the next required setup step; approve the first isolated launch only after trusted-reference, integrity, single loopback endpoint and effective firewall prerequisites pass. All later gameplay/capability work remains `[BLOCKED ON PHASE 0A]` until §0 is complete; §1 checks are then individually verified as needed, not prerequisites to the first run. Stop and ask before creating a manifest, editing `eco_jp/server.lst`, running `Repair Isolation.cmd`/UAC, installing English, launching either client/launcher, or changing firewall/policy.
 - **Trust:** The local manifest must come from a separate independently trusted reference with explicit user acknowledgement. Never self-approve the playable copy or regenerate to bypass a mismatch. A matching hash is not a safety certificate.
 - **Runtime:** Bind only to 127.0.0.1 (Gate 17831, Login 17832, Map 17833). Only firewall repair elevates. Keep Defender/firewall enabled, no exclusions; never weaken Full enforcement, per-install scope, path/integrity checks or the exact loopback endpoint. No online services, real credentials or telemetry. No client binary patches or engine switch without demonstrated blocker and explicit approval.
-- **Data:** Keep proprietary client files, music, local manifests, saves, logs, raw traces and crash dumps out of Git and uploads. Use authorized references only, no bulk asset downloads; independently implement behavior, never copy SagaECO GPL C# code into Apache code. Record data provenance/license with any permitted new file (see [NOTICE](offline/NOTICE)). Preserve diagnostics allowlist and opt-in private traces.
+- **Data:** Keep proprietary client files, music, local manifests, saves, logs, raw exported tables/dialogue, raw traces and crash dumps out of Git and uploads. Use authorized references only, no bulk asset downloads; independently implement behavior, never copy SagaECO GPL C# code into Apache code. Record data provenance/license with any permitted new file (see [NOTICE](offline/NOTICE)). Preserve diagnostics allowlist and opt-in private traces.
 - **Environment:** On Fer's Windows workspace, drive C: is read-only and tools/caches/temp stay under D:\ai-tools. Read [Windows development setup](docs/WINDOWS-DEVELOPMENT.md) before executing commands there. No global PATH, registry or policy changes. Use PathSafety for script write paths; reject out-of-workspace paths, UNC/network/removable disks and reparse points. For remote/cloud work use a separate scratch checkout, not the personal game directory.
 
 ## Lean slice workflow
@@ -22,7 +22,7 @@ Read [PROGRESS.md](PROGRESS.md) first (verified status, current slice, next acti
 3. Run the relevant regression first; fix failure before widening. Run the existing broader verification at integration/release, not for each small edit. See [regression-testing](.agents/skills/regression-testing/SKILL.md). Source/fixture success never implies live playability. Use throwaway saves, not a player's save.
 4. Update PROGRESS once with the tested commit/base, evidence, result, remaining blocker and exact next action. Retain failed/excluded tests. Prefer a concise handoff over duplicating analysis or reading the whole repository again. Report what cannot be verified and request required approvals.
 
-Follow PRD's order: Phase 0B source foundations → first complete opening slice (Phase 1) → minimal four-person party (Phase 2) → story and core gameplay expansion. Keep development cheats out of normal progression.
+Follow PRD’s story-first order: real opening/data mapping → tutorial → four final-era main chapters and essential gates → complete solo campaign QA → optional persistent four-person party last. Story-specific temporary allies are allowed only as required by verified scenes. Keep development cheats out of normal progression.
 
 ## Skills — load only when triggered
 

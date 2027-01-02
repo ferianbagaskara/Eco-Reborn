@@ -35,6 +35,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned official Rust toolchain
         run: rustup toolchain install 1.101.0 --profile minimal
+      - name: Story audit and source index tests (no client data)
+        run: python -B -m unittest discover -s offline/tools/tests -p "test_story*.py" -v
       - name: Build and test without external game data
         env:
           RUSTUP_TOOLCHAIN: '1.101.0'

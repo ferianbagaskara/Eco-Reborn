@@ -1,6 +1,6 @@
 # Eco-Reborn — progress & handoff
 
-Last evidence refresh: 2027-01-02. Source baseline: [main 76480e3](https://github.com/ferianbagaskara/Eco-Reborn/commit/76480e3) ([PR #2](https://github.com/ferianbagaskara/Eco-Reborn/pull/2), [PR #3](https://github.com/ferianbagaskara/Eco-Reborn/pull/3), [PR #4](https://github.com/ferianbagaskara/Eco-Reborn/pull/4), [PR #5](https://github.com/ferianbagaskara/Eco-Reborn/pull/5), [PR #6](https://github.com/ferianbagaskara/Eco-Reborn/pull/6), [PR #7](https://github.com/ferianbagaskara/Eco-Reborn/pull/7)).
+Last evidence refresh: 2027-01-02. Source baseline: [main 7d173bb](https://github.com/ferianbagaskara/Eco-Reborn/commit/7d173bb) ([PR #8](https://github.com/ferianbagaskara/Eco-Reborn/pull/8), synthetic PvE, loot and v12 migrations; main verification [53260433274](https://github.com/ferianbagaskara/Eco-Reborn/actions/runs/53260433274) passed). Story-first roadmap and source-data audit are the current slice; no actual local 2017 table audit or canonical story restoration has been verified yet.
 This file records observed evidence, not anticipated features. Product order lives in [PRD.md](PRD.md).
 
 ## Current milestone
@@ -9,14 +9,17 @@ This file records observed evidence, not anticipated features. Product order liv
 |---|---|
 | 0A — Security, trust & first-run baseline | **§0 Complete** (verified native Windows baseline); §1 capability checks open per slice |
 | 0B — Technical foundations | Complete, source-only; wire/UI validation tracked in §1 |
-| 1 — First canonical opening slice | In progress (NPC dialogue, choice menu, quest window, gold sync & synthetic PvE encounter + persistent loot live-verified on `20013003`) |
-| 2 — Minimal 4-person AI party | Immediately after Phase 1 |
-| 3–4 — Early regions, main story, jobs/skills, party polish | Not started at this scope |
-| 5 — Optional systems | Deferred |
+| 1A — Final-client story inventory | Source archive index prepared; local final-client table crosswalk pending. Synthetic NPC/quest/combat/inventory loop verified on `20013003`, not canon. |
+| 1B — First authentic opening slice | Pending real IDs, scene/map/equipment/stat progression and native validation. |
+| 2 — Amis tutorial | Not started. |
+| 3–6 — Four central story arcs and required progression gates | Not started. |
+| 7 — Complete main-story QA | Pending complete solo campaign. |
+| 8 — Custom persistent four-person AI party | Deferred until after Phase 7. |
 
 ## Evidence at this baseline
 
-- **CI & source baseline:** PR #4 (`RemoteSigned`, run `53207573853`), PR #5 (`Enforced`/`ProfileInactive`, run `53222464703`), PR #6 (2017 NPC dialogue + `0x05e7` lock clear, run `53238723890`), and PR #7 (synthetic quest + v11 + `0x09ec`/`0x01ff` gold sync, run `53249851557`) passed all 4 GitHub Actions jobs and merged to `main` (`76480e3`). Uncommitted Phase 1 synthetic PvE encounter + persistent loot slice (`store.rs`, `map.rs`, `sim.rs`, `protocol.rs`, `main.rs`, `autotest.rs`, `integration_tests.rs`): `cargo build --locked --release` **PASS** (0 warnings); `Test-Source.py` **174 passed, 0 failed, 10 external-reference tests filtered**; `autotest` `smoke.eco` (13/13), `up-town.eco` (22/22), `commands.eco` (21/21) **PASS**.
+- **CI & source baseline:** PR #4 (`RemoteSigned`, run `53207573853`), PR #5 (`Enforced`/`ProfileInactive`, run `53222464703`), PR #6 (2017 NPC dialogue + `0x05e7` lock clear, run `53238723890`), and PR #7 (synthetic quest + v11 + `0x09ec`/`0x01ff` gold sync, run `53249851557`) passed all 4 GitHub Actions jobs and merged to `main` (`76480e3`). PR #8 synthetic PvE encounter + persistent loot slice (merged, PR run `53259790229`, main run `53260433274`) (`store.rs`, `map.rs`, `sim.rs`, `protocol.rs`, `main.rs`, `autotest.rs`, `integration_tests.rs`): `cargo build --locked --release` **PASS** (0 warnings); `Test-Source.py` **174 passed, 0 failed, 10 external-reference tests filtered**; `autotest` `smoke.eco` (13/13), `up-town.eco` (22/22), `commands.eco` (21/21) **PASS**.
+- **Story-first integration candidate (cloud/source-only, 2027-01-02):** aligned PRD, DESIGN, AGENTS, native checklist and relevant skills; corrected final-era opening in LORE; archived 29 event-log pages as 852 reference-only index rows. `Audit-StoryData.py` profiles selected exported table metadata without writing or emitting raw source. Synthetic story audit/index tests: **26 passed**; all Python tool tests: **56 passed, 2 skipped** (native Windows owned-tree test and actual-client English export fixture); debug Python tests: **25 passed**. Locked Rust release build and `Test-Source.py`: **174 passed, 10 external-reference filtered**; three fresh-save scenarios (13/13, 22/22, 21/21) **PASS**. Windows-specific path checks and actual client table audit still pending; no client, save, runtime Rust changes or remote publication in this candidate.
 - **Native Phase 0A §0 baseline (2027-01-02, Windows standard user):**
   - Trusted reference `E:\Game\ECO\eco_jp` acknowledged honestly; local manifest `offline/security/client-integrity.local.json` created (5 executable/script entries, git-ignored); playable `E:\Game\ECO\Eco-Reborn\eco_jp` passed `Assert-OfflineClientIntegrity` (`PLAYABLE_CLIENT_INTEGRITY_OK`).
   - `eco_jp/server.lst` verified at `127.0.0.1:17831` (`server.lst.origin` preserved).
@@ -43,11 +46,12 @@ This file records observed evidence, not anticipated features. Product order liv
 | English | **Installed / partial** (`Install-English.ps1 -ClientRoot eco_jp`, `changed_cells=6070, changed_members=4, archive_entries=182`; backup verified at `offline/backups/english-20270102-084113-1b0e779e85284570b225b5f8db1827d6`, reference `E:\Game\ECO\eco_jp` untouched; CRLF/LF checkout line-ending note on 33/45 pinned files, 0 content mismatches). 6m46s session ran cleanly (`409` moves, slot 0 `(63, 62) → (64, 66)`, `LAUNCHER_EXIT=0`, `NON_LOOPBACK_TCP=0`, `UDP_COUNT=0`), but owner reported **many Japanese words remain visible** (`strtable.csv` line 419, embedded images, `eco.exe` strings, XML, server dialogue). Slot-1 creation/reload on patched client not re-tested yet. |
 | Security | Manifest, isolation, standard-user launcher, `RemoteSigned` startup, `Enforced`+`ProfileInactive` validation, static exit-code reporting, path and privacy checks all **verified live** on Windows. |
 
-## Next slice: canonical 2017 opening extraction + focused Apple display re-check
+## Next slice: final-client story-data mapping (Phase 1A)
 
-1. **PR published (next: review & merge by owner):** 9-file PR on branch `phase-1/synthetic-pve-encounter` targeting `main` (excluding local `offline/launcher-settings.txt`, `Nekogame/`, `necofullclient967.zip`).
-2. **Open follow-ups:** Optional focused native re-check confirming `10002800` + `[esi+0x20]=1` renders as `"Apple"` in the Item window; pre-load `0x0fa5` (`BattleStatus`); skill cast (`0x1387`) & live player-death/revive; starter/equipment/warehouse item hydration & move/use; native quest board (`0x1964`/`0x1965`) & timer display; exact 2017 canonical opening route/quest IDs/dialogue (`docs/LORE.md §6`); Track B English UI gaps.
-3. Keep `offline/launcher-settings.txt` (`display = windowed`) local and uncommitted. No bulk map import, no auto-merge, and no invented story.
+1. **Read-only local audit:** Follow [STORY-INVENTORY.md](docs/STORY-INVENTORY.md) and its [source index](docs/story-source-index.csv); 29 archive pages / 852 section references are indexed, but no row claims actual client ID mapping or native play. Inspect the authorized unmodified reference's source tables via the existing offline exporter and the metadata-only story audit. Report row counts, verified schemas/ID relationships, ambiguity/missing records and sanitized exact references; preserve local data and save unchanged. No launch needed.
+2. Map the original Iris dream, starter equipment/stat allocation and first Amis lesson (five Crawlers, chitin, Downtown/cafe, return), and the first Fareast/East Dungeon Story Field. Corrected [LORE §6](docs/LORE.md#6-opening-story-vertical-slice-anchor-phase-1) supersedes older tutorial interpretations. Map IDs and numeric event/quest/reward IDs remain open until evidence resolves them.
+3. Then implement the smallest authentic opening scene with the reusable story-state/scene seam and actual map/equipment/stat support. Retain the existing source regression and owner-approved native acceptance. Perform the Apple visual re-check in the next relevant native session (ID/identified byte are source-verified but not re-rendered); pre-load `0x0fa5`, attack-stop integration as required, skill cast `0x1387`, player death/revive, quest board/timer, inventory equip/use and remaining English UI are still open per checklist. No speculative generalized packet work.
+4. Keep local launcher settings, saves, exported client data, local manifests and traces out of Git. No bulk map import, guessed canon, permanent companion work, or unapproved commit/push/PR/merge.
 
 ## Update format (one compact entry per integrated slice)
 
