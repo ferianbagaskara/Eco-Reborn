@@ -297,12 +297,33 @@ impl Connection {
             // 2017 emulator notes list level, EXP and job among the packets sent once the map
             // has finished loading (13C7); without them the client shows level 0.
             // TODO: level 1 novice until saved progress is read (restoration plan phase 0).
-            0x13c7 if self.role == ServerRole::Map && self.character.is_some() => self
-                .send_packets(&[
-                    crate::map::player_level(1, 1, 0, 0),
+            0x13c7 if self.role == ServerRole::Map && self.character.is_some() => {
+                let (lv, jlv, sp_stat, sp_skill, bexp, jexp) = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.progress.as_ref())
+                    .map(|p| {
+                        (
+                            p.base_level,
+                            p.job_level,
+                            p.stats_points,
+                            p.skill_points,
+                            p.base_exp,
+                            p.job_exp,
+                        )
+                    })
+                    .unwrap_or((1, 1, 0, 0, 0, 0));
+                self.send_packets(&[
+                    crate::map::player_level(lv, jlv, sp_stat, sp_skill),
                     crate::map::player_job(0),
-                    crate::map::player_exp(0, 0, 0, 0),
-                ]),
+                    crate::map::player_exp(
+                        exp_fill_permille(bexp),
+                        exp_fill_permille(jexp),
+                        u64::from(bexp),
+                        u64::from(jexp),
+                    ),
+                ])
+            }
             0x03e8 if self.role == ServerRole::Map && self.map_loaded => self.chat(payload),
             0x0258 if self.role == ServerRole::Map && self.character.is_some() => {
                 self.stats_preview(payload)
@@ -336,6 +357,12 @@ impl Connection {
             }
             0x05f7 if self.role == ServerRole::Map && self.map_loaded => {
                 self.handle_npc_select(payload)
+            }
+            0x0f9f if self.role == ServerRole::Map && self.map_loaded => {
+                self.handle_player_attack(payload)
+            }
+            0x07e4 if self.role == ServerRole::Map && self.map_loaded => {
+                self.handle_item_pickup(payload)
             }
             0x001f if self.role == ServerRole::Map && self.character.is_some() => {
                 let result = payload.first().copied().unwrap_or(0);
@@ -578,17 +605,21 @@ impl Connection {
             .unwrap()
             .borrow()
             .character_snapshot(account_id, character.id)?;
-        let vitals = snapshot.vitals.map(|v| crate::sim::Vitals {
-            hp: v.hp,
-            max_hp: v.max_hp,
-            mp: v.mp,
-            max_mp: v.max_mp,
-            sp: v.sp,
-            max_sp: v.max_sp,
-        });
-        let replies = self.send_packets(&crate::map::bootstrap_with_gold(
+        let vitals = match snapshot.vitals {
+            Some(v) => Some(crate::sim::Vitals {
+                hp: v.hp,
+                max_hp: v.max_hp,
+                mp: v.mp,
+                max_mp: v.max_mp,
+                sp: v.sp,
+                max_sp: v.max_sp,
+            }),
+            None => crate::map::initial_vitals(character.race).ok(),
+        };
+        let replies = self.send_packets(&crate::map::bootstrap_with_state(
             &character,
             u64::from(snapshot.gold.unwrap_or(0)),
+            &snapshot.items,
         )?)?;
         self.simulation.enter_character(
             character.map_id,
@@ -620,6 +651,19 @@ impl Connection {
         };
         let mut packets = crate::map::loaded(crate::map::PLAYER_ACTOR_ID);
         if map_id == crate::sim::SYNTHETIC_TEST_QUEST_MAP_ID {
+            if let Some(mob) = self.simulation.spawn_synthetic_test_mob() {
+                let vitals = mob.vitals.expect("synthetic mob has vitals");
+                packets.push(crate::map::mob_appear(
+                    mob.id.0,
+                    crate::sim::SYNTHETIC_TEST_MOB_ID,
+                    mob.x,
+                    mob.y,
+                    crate::sim::SYNTHETIC_TEST_MOB_SPEED,
+                    mob.direction,
+                    u64::from(vitals.hp),
+                    u64::from(vitals.max_hp),
+                ));
+            }
             if let (Some(store), Some(account_id)) = (&self.store, self.account_id) {
                 let record = store.borrow().synthetic_quest(
                     account_id,
@@ -677,7 +721,7 @@ impl Connection {
                         crate::map::npc_dialogue_with_select(
                             event_id,
                             "Masha",
-                            &["Technical test room 20013003. Accept the synthetic check-in quest? Talk to Rebirth Test to complete it."],
+                            &["Technical test room 20013003. Accept the synthetic hunt test quest? Defeat the nearby Pururu to complete it."],
                             131,
                             "Synthetic Test Quest",
                             &["Accept quest", "Not now"],
@@ -687,7 +731,7 @@ impl Connection {
                     crate::store::SyntheticQuestStatus::Open => crate::map::npc_dialogue(
                         event_id,
                         "Masha",
-                        &["Synthetic test quest in progress (0/1). Talk to Rebirth Test to complete the objective."],
+                        &["Synthetic hunt quest in progress (0/1). Defeat the nearby Pururu."],
                         131,
                     )?,
                     crate::store::SyntheticQuestStatus::Completed => {
@@ -714,50 +758,11 @@ impl Connection {
                     )?,
                 }
             } else if event_id == crate::sim::SYNTHETIC_TEST_QUEST_TARGET_NPC {
-                let record = store.borrow().synthetic_quest(
-                    account_id,
-                    character_id,
-                    crate::sim::SYNTHETIC_TEST_QUEST_ID,
-                )?;
-                match record.status {
-                    crate::store::SyntheticQuestStatus::Open => {
-                        let _ = store.borrow_mut().complete_synthetic_quest_objective(
-                            account_id,
-                            character_id,
-                            crate::sim::SYNTHETIC_TEST_QUEST_ID,
-                        )?;
-                        let mut out = vec![
-                            crate::map::quest_count_update([1, 0, 0]),
-                            crate::map::quest_status_update(
-                                crate::store::SyntheticQuestStatus::Completed as u8,
-                            ),
-                        ];
-                        out.extend(crate::map::npc_dialogue(
-                            event_id,
-                            "Rebirth Test",
-                            &["Synthetic test objective complete (1/1)! Return to Masha to claim your reward."],
-                            131,
-                        )?);
-                        out
+                match self.dialogues.lookup(map_id, event_id) {
+                    Some(spec) => {
+                        crate::map::npc_dialogue(event_id, spec.title, spec.lines, spec.motion)?
                     }
-                    crate::store::SyntheticQuestStatus::Completed => crate::map::npc_dialogue(
-                        event_id,
-                        "Rebirth Test",
-                        &["Objective already complete (1/1). Return to Masha to claim your reward."],
-                        131,
-                    )?,
-                    crate::store::SyntheticQuestStatus::None
-                    | crate::store::SyntheticQuestStatus::Rewarded => {
-                        match self.dialogues.lookup(map_id, event_id) {
-                            Some(spec) => crate::map::npc_dialogue(
-                                event_id,
-                                spec.title,
-                                spec.lines,
-                                spec.motion,
-                            )?,
-                            None => crate::map::event_unavailable(event_id),
-                        }
-                    }
+                    None => crate::map::event_unavailable(event_id),
                 }
             } else {
                 match self.dialogues.lookup(map_id, event_id) {
@@ -814,7 +819,7 @@ impl Connection {
                     out.extend(crate::map::npc_dialogue_followup_and_close(
                         pending.event_id,
                         "Masha",
-                        &["Quest accepted (0/1). Talk to Rebirth Test to advance progress."],
+                        &["Quest accepted (0/1). Defeat the nearby Pururu to advance progress."],
                         131,
                     )?);
                     out
@@ -1040,6 +1045,253 @@ impl Connection {
     }
 
     /// Writes the in-memory position if it changed since the last write.
+    fn handle_player_attack(&mut self, payload: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        if payload.len() < 4 {
+            return Err(invalid("attack request requires a target actor ID"));
+        }
+        let target_id = u32::from_be_bytes(payload[..4].try_into().unwrap());
+        match self
+            .simulation
+            .player_attack(crate::sim::TargetRef::Actor(crate::sim::ActorId(target_id)))
+        {
+            crate::sim::PlayerAttackOutcome::OutOfRange
+            | crate::sim::PlayerAttackOutcome::Cooldown
+            | crate::sim::PlayerAttackOutcome::InvalidTarget => Ok(None),
+            crate::sim::PlayerAttackOutcome::Hit {
+                target_id, damage, ..
+            } => self.send_packets(&[crate::map::attack_result(
+                crate::map::PLAYER_ACTOR_ID,
+                target_id,
+                0,
+                u64::from(damage),
+                0x0001,
+                800,
+            )]),
+            crate::sim::PlayerAttackOutcome::Killed {
+                target_id,
+                damage,
+                drop,
+            } => {
+                let mut packets = vec![
+                    crate::map::attack_result(
+                        crate::map::PLAYER_ACTOR_ID,
+                        target_id,
+                        0,
+                        u64::from(damage),
+                        0x0201,
+                        800,
+                    ),
+                    crate::map::mob_delete(target_id),
+                    crate::map::item_drop_appear(
+                        drop.id,
+                        drop.item_id,
+                        drop.x,
+                        drop.y,
+                        drop.count,
+                    ),
+                ];
+                if let (Some(store), Some(account_id), Some(character_id)) = (
+                    &self.store,
+                    self.account_id,
+                    self.character.as_ref().map(|c| c.id),
+                ) {
+                    let progress = store.borrow_mut().award_synthetic_exp(
+                        account_id,
+                        character_id,
+                        crate::sim::SYNTHETIC_TEST_MOB_EXP_REWARD,
+                        crate::sim::SYNTHETIC_TEST_MOB_EXP_REWARD,
+                    )?;
+                    if let Some(snapshot) = self.snapshot.as_mut() {
+                        snapshot.progress = Some(progress.clone());
+                    }
+                    packets.push(crate::map::player_level(
+                        progress.base_level,
+                        progress.job_level,
+                        progress.stats_points,
+                        progress.skill_points,
+                    ));
+                    packets.push(crate::map::player_exp(
+                        exp_fill_permille(progress.base_exp),
+                        exp_fill_permille(progress.job_exp),
+                        u64::from(progress.base_exp),
+                        u64::from(progress.job_exp),
+                    ));
+                    let quest = store.borrow().synthetic_quest(
+                        account_id,
+                        character_id,
+                        crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                    )?;
+                    if quest.status == crate::store::SyntheticQuestStatus::Open {
+                        let _ = store.borrow_mut().complete_synthetic_quest_objective(
+                            account_id,
+                            character_id,
+                            crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                        )?;
+                        packets.push(crate::map::quest_count_update([1, 0, 0]));
+                        packets.push(crate::map::quest_status_update(
+                            crate::store::SyntheticQuestStatus::Completed as u8,
+                        ));
+                        packets.push(crate::map::system_message(
+                            "Synthetic quest objective complete (1/1)! Return to Masha to claim your reward.",
+                        ));
+                    }
+                }
+                self.send_packets(&packets)
+            }
+        }
+    }
+
+    fn handle_item_pickup(&mut self, payload: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        if payload.len() < 4 {
+            return Err(invalid("item pickup requires a drop actor ID"));
+        }
+        let drop_id = u32::from_be_bytes(payload[..4].try_into().unwrap());
+        match self.simulation.pickup_ground_drop(drop_id) {
+            Ok(drop) => {
+                let mut packets = vec![crate::map::item_drop_disappear(
+                    drop.id,
+                    1,
+                    crate::map::PLAYER_ACTOR_ID,
+                )];
+                if let (Some(store), Some(account_id), Some(character_id)) = (
+                    &self.store,
+                    self.account_id,
+                    self.character.as_ref().map(|c| c.id),
+                ) {
+                    let (item, is_new) = store.borrow_mut().add_synthetic_item(
+                        account_id,
+                        character_id,
+                        drop.item_id,
+                        drop.count,
+                    )?;
+                    if let Some(snapshot) = self.snapshot.as_mut() {
+                        if let Some(existing) = snapshot
+                            .items
+                            .iter_mut()
+                            .find(|i| i.instance_slot == item.instance_slot)
+                        {
+                            *existing = item.clone();
+                        } else {
+                            snapshot.items.push(item.clone());
+                            snapshot.items.sort_by_key(|i| i.instance_slot);
+                        }
+                    }
+                    packets.push(if is_new {
+                        crate::map::item_add(
+                            item.instance_slot,
+                            item.item_id,
+                            item.container,
+                            item.count,
+                        )
+                    } else {
+                        crate::map::item_count_update(item.instance_slot, item.count)
+                    });
+                }
+                packets.push(crate::map::system_message(
+                    "Picked up Apple x1 (synthetic test loot).",
+                ));
+                self.send_packets(&packets)
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Flushes simulation-tick encounter events (AI movement, retaliation,
+    /// safe revive, mob respawn) as encrypted map packets.
+    pub fn flush_simulation_events(&mut self) -> io::Result<Option<Vec<u8>>> {
+        if !self.map_loaded || self.role != ServerRole::Map {
+            return Ok(None);
+        }
+        let events = self.simulation.drain_encounter_events();
+        if events.is_empty() {
+            return Ok(None);
+        }
+        let (width, height) = self
+            .character
+            .as_ref()
+            .and_then(|c| self.maps.as_ref().and_then(|m| m.get(c.map_id)))
+            .map(|t| t.dimensions())
+            .unwrap_or((128, 128));
+        let mut packets = Vec::new();
+        for ev in events {
+            match ev {
+                crate::sim::EncounterEvent::MobMoved {
+                    actor_id,
+                    x,
+                    y,
+                    direction,
+                } => {
+                    let (wx, wy) = crate::map::tile_to_world(x, y, width, height);
+                    packets.push(crate::map::actor_move(actor_id, wx, wy, direction, 1));
+                }
+                crate::sim::EncounterEvent::MobAttackedPlayer {
+                    attacker_id,
+                    target_id,
+                    damage,
+                    remaining_hp,
+                    player_revived,
+                    revive_x,
+                    revive_y,
+                } => {
+                    packets.push(crate::map::attack_result(
+                        attacker_id,
+                        target_id,
+                        0,
+                        u64::from(damage),
+                        0x0001,
+                        1500,
+                    ));
+                    let (mp, sp) = self
+                        .simulation
+                        .actors
+                        .get(crate::sim::ActorId(target_id))
+                        .and_then(|a| a.vitals)
+                        .map(|v| (v.mp, v.sp))
+                        .unwrap_or((0, 0));
+                    packets.push(crate::map::player_vitals(
+                        target_id,
+                        remaining_hp,
+                        mp,
+                        sp,
+                        30,
+                    ));
+                    if player_revived {
+                        if let Some(c) = self.character.as_mut() {
+                            c.x = revive_x;
+                            c.y = revive_y;
+                            self.position_dirty = true;
+                        }
+                        let (wx, wy) = crate::map::tile_to_world(revive_x, revive_y, width, height);
+                        packets.push(crate::map::teleport(target_id, wx, wy, 0));
+                        packets.push(crate::map::system_message(
+                            "You were defeated and revived at the safe point.",
+                        ));
+                    }
+                }
+                crate::sim::EncounterEvent::MobRespawned {
+                    actor_id,
+                    mob_id,
+                    x,
+                    y,
+                    hp,
+                    max_hp,
+                } => {
+                    packets.push(crate::map::mob_appear(
+                        actor_id,
+                        mob_id,
+                        x,
+                        y,
+                        crate::sim::SYNTHETIC_TEST_MOB_SPEED,
+                        0,
+                        u64::from(hp),
+                        u64::from(max_hp),
+                    ));
+                }
+            }
+        }
+        self.send_packets(&packets)
+    }
+
     fn save_position(&mut self) -> io::Result<()> {
         if !self.position_dirty {
             return Ok(());
@@ -1442,17 +1694,25 @@ pub(super) fn make_packet(opcode: u16, payload: &[u8]) -> Vec<u8> {
     packet
 }
 
+fn exp_fill_permille(exp: u32) -> u32 {
+    if exp <= 55 {
+        exp.saturating_mul(1000) / 55
+    } else {
+        exp.saturating_sub(55).min(100).saturating_mul(10)
+    }
+}
+
 fn synthetic_test_quest_activate_packet() -> Vec<u8> {
     crate::map::quest_activate(
         crate::sim::SYNTHETIC_TEST_QUEST_ID,
         [crate::sim::SYNTHETIC_TEST_QUEST_MAP_ID, 0, 0],
-        4, // SPECIAL (synthetic check-in quest)
-        [crate::sim::SYNTHETIC_TEST_QUEST_TARGET_NPC, 0, 0],
+        1, // HUNT (synthetic Pururu test encounter)
         [0, 0, 0],
+        [crate::sim::SYNTHETIC_TEST_MOB_ID, 0, 0],
         [1, 0, 0],
         0,
-        0,
-        0,
+        u64::from(crate::sim::SYNTHETIC_TEST_MOB_EXP_REWARD),
+        u64::from(crate::sim::SYNTHETIC_TEST_MOB_EXP_REWARD),
         crate::sim::SYNTHETIC_TEST_QUEST_GOLD_REWARD,
     )
 }
@@ -2225,7 +2485,8 @@ mod tests {
         let ready = exchange(&mut connection, &key, 0x11fe, &[]).unwrap();
         let mut unlock = crate::map::PLAYER_ACTOR_ID.to_be_bytes().to_vec();
         unlock.extend_from_slice(&420u16.to_be_bytes());
-        assert_eq!(ready, [make_packet(0x1239, &unlock)]);
+        assert_eq!(ready[0], make_packet(0x1239, &unlock));
+        assert_eq!(u16::from_be_bytes([ready[1][2], ready[1][3]]), 0x1220);
         let moved = exchange(&mut connection, &key, 0x11f8, &movement).unwrap();
         let mut broadcast = crate::map::PLAYER_ACTOR_ID.to_be_bytes().to_vec();
         broadcast.extend_from_slice(&movement);
@@ -2603,7 +2864,7 @@ mod tests {
             crate::map::npc_dialogue_with_select(
                 11_000_153,
                 "Masha",
-                &["Technical test room 20013003. Accept the synthetic check-in quest? Talk to Rebirth Test to complete it."],
+                &["Technical test room 20013003. Accept the synthetic hunt test quest? Defeat the nearby Pururu to complete it."],
                 131,
                 "Synthetic Test Quest",
                 &["Accept quest", "Not now"],
@@ -2677,7 +2938,7 @@ mod tests {
         };
 
         let (mut conn, key, loaded) = login_map(&store);
-        assert_eq!(opcodes(&loaded), [0x1239]);
+        assert_eq!(opcodes(&loaded), [0x1239, 0x1220]);
 
         // Stray 0x05f7 with no pending choice is a safe no-op; empty payload errors.
         assert_eq!(exchange(&mut conn, &key, 0x05f7, &[1]).unwrap(), Vec::<Vec<u8>>::new());
@@ -2685,7 +2946,6 @@ mod tests {
 
         // Cancel (0) leaves quest None.
         let masha = [11_000_153u32.to_be_bytes().as_slice(), &[0, 0]].concat();
-        let rebirth = [11_001_738u32.to_be_bytes().as_slice(), &[0, 0]].concat();
         assert_eq!(
             opcodes(&exchange(&mut conn, &key, 0x05e6, &masha).unwrap()),
             [0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05f6]
@@ -2719,28 +2979,62 @@ mod tests {
             crate::store::SyntheticQuestStatus::Open
         );
 
-        // Relog while Open hydrates Quest window.
+        // Relog while Open hydrates Quest window and spawns mob.
         drop(conn);
         let (mut conn, key, loaded_open) = login_map(&store);
-        assert_eq!(opcodes(&loaded_open), [0x1239, 0x1969, 0x1973, 0x1987]);
-        assert_eq!(&loaded_open[2][4..], &[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(&loaded_open[3][4..], &[1]);
+        assert_eq!(opcodes(&loaded_open), [0x1239, 0x1220, 0x1969, 0x1973, 0x1987]);
+        assert_eq!(&loaded_open[3][4..], &[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&loaded_open[4][4..], &[1]);
 
-        // Advance progress at Rebirth Test.
-        let progressed = exchange(&mut conn, &key, 0x05e6, &rebirth).unwrap();
+        // Defeat the synthetic Pururu via 0x0f9f (3 hits of 10 dmg) — advances quest,
+        // awards EXP, drops Apple loot, and triggers monster retaliation on tick!
+        let mob_actor_id = conn.simulation().synthetic_mob_id().unwrap().0;
+        let atk_payload = [mob_actor_id.to_be_bytes().as_slice(), &[0, 0]].concat();
+        conn.simulation_mut().sync_player_position(20_013_003, 62, 64, 0);
+        let hit1 = exchange(&mut conn, &key, 0x0f9f, &atk_payload).unwrap();
+        assert_eq!(opcodes(&hit1), [0x0fa1]);
+        // Advance tick for monster retaliation flush.
+        conn.step_simulation(crate::sim::TICK_INTERVAL);
+        let retal = unpack_replies(&conn.flush_simulation_events().unwrap().unwrap(), &key);
+        assert_eq!(opcodes(&retal), [0x0fa1, 0x021c]);
+        for _ in 0..crate::sim::PLAYER_ATTACK_COOLDOWN_TICKS {
+            conn.step_simulation(crate::sim::TICK_INTERVAL);
+        }
+        let hit2 = exchange(&mut conn, &key, 0x0f9f, &atk_payload).unwrap();
+        assert_eq!(opcodes(&hit2), [0x0fa1]);
+        for _ in 0..crate::sim::PLAYER_ATTACK_COOLDOWN_TICKS {
+            conn.step_simulation(crate::sim::TICK_INTERVAL);
+        }
+        let kill = exchange(&mut conn, &key, 0x0f9f, &atk_payload).unwrap();
         assert_eq!(
-            opcodes(&progressed),
-            [0x1973, 0x1987, 0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05dd]
+            opcodes(&kill),
+            [0x0fa1, 0x1225, 0x07d5, 0x023a, 0x0235, 0x1973, 0x1987, 0x03e9]
         );
-        assert_eq!(&progressed[0][4..], &[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(&progressed[1][4..], &[2]);
+        let drop_id = u32::from_be_bytes(kill[2][4..8].try_into().unwrap());
+        assert_eq!(&kill[5][4..], &[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&kill[6][4..], &[2]);
+
+        // Pickup loot once; duplicate pickup is refused cleanly.
+        let picked = exchange(&mut conn, &key, 0x07e4, &drop_id.to_be_bytes()).unwrap();
+        assert_eq!(opcodes(&picked), [0x07df, 0x09d4, 0x03e9]);
+        assert_eq!(&picked[1][9..13], &10_002_800u32.to_be_bytes());
+        assert!(exchange(&mut conn, &key, 0x07e4, &drop_id.to_be_bytes()).unwrap().is_empty());
+
+        // EXP persisted across relog.
+        assert_eq!(
+            store.borrow().character_snapshot(1, ch.id).unwrap().progress.unwrap().base_exp,
+            20
+        );
 
         // Relog while Completed hydrates 1/1 status 2.
         drop(conn);
         let (mut conn, key, loaded_done) = login_map(&store);
-        assert_eq!(opcodes(&loaded_done), [0x1239, 0x1969, 0x1973, 0x1987]);
-        assert_eq!(&loaded_done[2][4..], &[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(&loaded_done[3][4..], &[2]);
+        assert_eq!(opcodes(&loaded_done), [0x1239, 0x1220, 0x1969, 0x1973, 0x1987]);
+        assert_eq!(&loaded_done[3][4..], &[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&loaded_done[4][4..], &[2]);
+        let finish_loaded = exchange(&mut conn, &key, 0x13c7, &[]).unwrap();
+        assert_eq!(opcodes(&finish_loaded), [0x023a, 0x0244, 0x0235]);
+        assert_eq!(&finish_loaded[2][20..28], &20u64.to_be_bytes());
 
         // Defer turn-in keeps Completed and 0 gold.
         assert_eq!(
@@ -2792,6 +3086,14 @@ mod tests {
         let h_after = salted_password_hash(f_after, "96e79218965eb72c92a549dd5a330112", b_after);
         exchange(&mut conn_after, &key, 0x0010, &login_payload("test", &h_after)).unwrap();
         let enter_after = exchange(&mut conn_after, &key, 0x01fd, &[0, 0, 0, 0, 0, 0]).unwrap();
+        let item_entries: Vec<&Vec<u8>> = enter_after
+            .iter()
+            .filter(|p| u16::from_be_bytes([p[2], p[3]]) == 0x0203)
+            .collect();
+        assert_eq!(item_entries.len(), 2, "0x0203 must emit Apple before end marker");
+        assert_eq!(&item_entries[0][4..6], &[0x00, 211]);
+        assert_eq!(&item_entries[0][10..14], &10_002_800u32.to_be_bytes());
+        assert_eq!(&item_entries[1][4..], &[0x02, 0x00]);
         let actor_after = enter_after
             .iter()
             .find(|p| u16::from_be_bytes([p[2], p[3]]) == 0x01ff)
@@ -2801,7 +3103,7 @@ mod tests {
             "0x01ff bootstrap must carry persisted gold=80 after HyouiTarget/HyouiPart"
         );
         let loaded_after = exchange(&mut conn_after, &key, 0x11fe, &[]).unwrap();
-        assert_eq!(opcodes(&loaded_after), [0x1239]);
+        assert_eq!(opcodes(&loaded_after), [0x1239, 0x1220]);
         assert_eq!(
             store.borrow().character_snapshot(1, ch.id).unwrap().gold,
             Some(80)

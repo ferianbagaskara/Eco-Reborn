@@ -524,7 +524,11 @@ impl Session {
     }
 
     fn loaded(&mut self) -> io::Result<String> {
-        self.simple(0x11fe, &[], &[0x1239])
+        if self.current_map == Some(20_013_003) {
+            self.simple(0x11fe, &[], &[0x1239, 0x1220])
+        } else {
+            self.simple(0x11fe, &[], &[0x1239])
+        }
     }
 
     fn walk(&mut self, x: u8, y: u8, direction: u16) -> io::Result<String> {
