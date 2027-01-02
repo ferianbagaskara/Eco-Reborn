@@ -12,13 +12,13 @@ Three tracks run together within each playable slice:
 |---|---|
 | A — Original restoration | Reuse verified native events, maps, UI and data-driven mechanics. Grow one connected quest/story sequence at a time. |
 | B — English localization | Translate the exact source cells/lines used by the slice, preserve tokens and CP932, verify rendering. No invented canon. |
-| C — Single-player improvements | Remove Possession gameplay (keep lore), remove grind/multiplayer gates, preserve fair challenge, eventually 1 protagonist + 3 AI companions inspired by FFXV. |
+| C — Single-player improvements | Remove Possession gameplay (keep lore), remove grind/multiplayer gates, preserve fair challenge, complete solo main story first; eventually 1 protagonist + 3 AI companions inspired by FFXV, as the final planned feature phase. |
 
 No proprietary binaries/assets/music redistribution, online accounts, telemetry, network multiplayer, remote runtime services or client binary changes. Security remains fail-closed per [AGENTS.md](AGENTS.md#hard-boundaries). Source-only work is not proof that the actual client works.
 
 ## Roadmap and acceptance
 
-Every phase's player-facing acceptance is real-client evidence **`[BLOCKED ON PHASE 0A]`** until the [client checklist](docs/PHASE-0A-CHECKLIST.md) clears. A source-tested foundation can be complete without passing that gate; the real-client tasks stay open. Every playable slice is delivered with regression tests and save/reload evidence. Do not skip directly to breadth.
+Player-facing acceptance requires separate approved real-client evidence. Before setup, native validation is **`[BLOCKED ON PHASE 0A]`** until [checklist §0](docs/PHASE-0A-CHECKLIST.md#0-phase-0a-prerequisites-security--trust-gate) clears; then only the applicable §1 checks are required. A source-tested foundation can be complete without passing that gate; the real-client tasks stay open. Every playable slice is delivered with regression tests and save/reload evidence. Do not skip directly to breadth.
 
 ### 0A — Trusted client baseline
 
@@ -28,38 +28,60 @@ Source security hardening, locked builds and mock/fixture tests exist. In checkl
 
 Complete at source level; see PROGRESS for the boundary. Use the existing 10 Hz map tick path, actor registry, party roster, targeting/threat, snapshot and migration backup facilities. Technical maps 20013003 and 10023000 are not the canonical opening sequence. Remaining live event, movement/warp, inventory and stat rendering checks belong on the 0A checklist and are performed only as needed for the first slice. Generalize existing storage and wire server-facing actions narrowly; no new architecture milestone or bulk map import.
 
-### 1 — Opening story vertical slice (next)
+### 1 — Authentic opening and narrow core (current)
 
-Verify the exact 2017 opening route, map/NPC/quest/monster/reward IDs and dialogue evidence using [LORE.md §6](docs/LORE.md#6-opening-story-vertical-slice-anchor-phase-1). Do not equate community test quest 10000001 or technical room 20013003 with canon. Use a separate synthetic scenario if canon evidence is missing; it must be named technical, not the restored opening.
+**1A — Final-client story inventory:** Use [STORY-INVENTORY.md](docs/STORY-INVENTORY.md) and its [source index](docs/story-source-index.csv) to map the 2017 client tables, archive references and missing data. Read the trusted reference with the existing offline exporter; keep extracted data and reports local. Resolve opening map/NPC/event/quest/monster/item IDs and conditions; do not pretend the technical room or quest 10000001 is canonical.
 
-**Player acceptance:** Start fresh → talk and regain control → accept quest → complete a verified encounter → collect/turn in reward exactly once → transition to the next map → close and relog with saved state intact. Include reachable safe recovery from death/failure. English for those specific interactions fits the native UI. Record the approved source evidence and each real-client check.
+**1B — Dream and first lesson:** Use [LORE §6](docs/LORE.md#6-opening-story-vertical-slice-anchor-phase-1) to restore the dream introduction, Amis's school and Dark Feather's hunt/errand in small connected releases. Implement only required native map changes, equipment/stat progression, combat, inventory, item handover, NPC event state and safe persistence. Add a small reusable story runner through the first observed scene, not a speculative whole-game script converter. Keep source-backed English distinct from adaptation.
 
-The minimum implementation connects only the event/quest actions, inventory/equipment/gold/stat updates, monster actions and map transitions required for that outcome. Reuse current actor/targeting and quest lifecycle abstractions. Add only the NPC script/interpreter verbs needed now; no 40-function converter, mass translation, full combat/job system or cash shop upfront.
+**Player acceptance:** From a fresh normal-race character: dream/gear/stat allocation → Amis → verified hunt → quest reward and item handover exactly once → Downtown/cafe sequence → return to Amis → next lesson unlocked → relog with saved state intact. Include death/failure recovery, no stuck dialogue, and no duplicate rewards. Separate release slices are acceptable; no custom companion requirement. Source evidence and approved native client play are both required.
 
-**Source acceptance:** One opening-slice.eco scenario (to be created), focused unit/transaction tests, no invented packet layouts and no regression in login, movement, logout or saves. Unknown packets and missing primary story evidence stay blocked with a precise validation task, not guessed. Synthetic closure is not real-client playability.
+### 2 — Complete the Amis tutorial
 
-### 2 — Minimal four-person AI party (immediately after Phase 1)
+Restore the twelve lessons, including the first one from Phase 1. Implement needed mechanics in sequence: normal race/job progression, item use, shops, navigation, small instances, transport and story-specific tutorial interactions. Translate the required text. Keep the original story events, replace repetitive or multiplayer-only practice with explicitly documented solo alternatives, and handle graduation prerequisites deliberately. Start with one normal-race/job route; track other original character variants separately. Retain fixed story NPCs/temporary allies if necessary, not a permanent companion system.
 
-Reuse the existing actor registry, threat table and four-slot roster; activate three companions only after the first slice is playable. Verify native appearance/HUD packet support before claiming native functionality. Start with formation-follow, assist/attack, basic heal, downed/revive, regroup, synchronized warps and persistent companion state. Tactical commands may be simple; no full job/gear/banter system yet.
+**Acceptance:** A fresh normal-race route can graduate without an MMO grind wall, progress survives relog, and the real Fareast main-story beginning unlocks. Each lesson and necessary prerequisite is covered by source/native evidence.
 
-**Acceptance:** Player and 3 companions traverse the same slice, survive a fair encounter, can recover after a companion falls, transition together, relog without lost/duplicated party state. Add English tactical feedback and deterministic party regression. Establish this four-person balance before expanding the story.
+### 3 — The Path We Walk (main chapter 1)
 
-### 3 — Early story regions and core gameplay
+Restore the final-era Fareast-to-Sky-Tower narrative, including its five documented Story Fields. Implement the native capture/instance seam on the first field; add only evidence-backed enemy waves, simple scripted story allies, objective gates, dialogue, level sync, map return, retry and rewards needed by the next field. Expand skills, items and shops only as needed.
 
-Expand the verified systems in small connected slices, including story-essential dungeons as they arise. Add necessary NPC shops (buy/sell), script actions, quests, spawns, drops and progression. Restore only needed maps; translate their content, test each chapter boundary and balance around the party. Keep Possession fields empty and verify harmless refusal before any UI or story interaction can request it.
+**Acceptance:** The chapter is playable in sequence with English source-anchored content, recoverable death/retry, and verified next-world transition. Instance completion and rewards persist once.
 
-**Acceptance:** Each shipped region follows verified story prerequisites, opens/closes NPC actions, persists rewards and progress, and advances without MMO-only requirements or a grind wall.
+### 4 — World in Motion (main chapter 2)
 
-### 4 — Main story, necessary jobs/skills and party polish
+Restore the Dominion Resistance storyline, its three alternate routes and shared convergence, and four documented Story Fields. Use persistent branch flags and shared encounter mechanisms. Restore the NPC groups, defense, scripted combat, inter-world travel and Mother encounter as required. Prove one route first, then test the other two and convergence before calling the chapter complete.
 
-Restore main-story SAGA and post-SAGA/finale chapters in verified order, including story-essential dungeon instances. Add jobs, skill learning, combat effects and rebirth only as needed; expand the AI companion roles/gear/skill priorities and lore-safe original banter. Balance story bosses for a four-person party. Preserve verified Possession references without the mechanic.
+**Acceptance:** Every supported route is reachable and rejoins correctly, objectives cannot be skipped or rewarded twice, and the Titania phase unlocks. No permanent AI party needed.
 
-**Acceptance:** Each chapter is playable and persists across relog; jobs/skills and any required dungeon are tested with the party, English is source-anchored, next-chapter entry is reachable. Finish the main story before optional content expansion.
+### 5 — Beyond the Truth (main chapter 3)
 
-### 5 — Optional systems (deferred)
+Restore Titania, flying-castle and Tita events, the three alternative collection routes, and Whale Rock, including two documented Story Fields. Preserve meaningful story/item dependencies, but simplify grind rather than reimplement every live-service gate. Keep narrative-specific ally/cutscene behavior bounded to the scene.
 
-Only after the core story is stable: remaining nonessential maps, side dungeons, crafting, pets/partners, marionettes, flying garden/castle, theater, fishing, stamps, long descriptions, cash shop (free/permanent if implemented), DEM chip shop. Multiplayer/online co-op remains out of scope, not the next project. Prioritize optional systems by actual solo enjoyment and verified supported client behavior; acceptance per selected slice.
+**Acceptance:** All central branches converge, Tita and Emil's story events resolve, and the final arc's prerequisites are reachable on the solo route.
+
+### 6 — Final Battle (main chapter 4) and essential progression gates
+
+Restore Yellow Ruin Wind, necessary rebirth/level/job gates before they arise, the story-relevant divine weapon path between finale segments, and Connecting Feelings. Implement required skills, bosses, special effects and four documented Story Fields. Preserve important weapon/dragon trials and plot scenes; make repetitive multiplayer requirements, annual-series prerequisite chains and farming material gates deterministic solo alternatives only when needed and document each adaptation. Do not shortcut via debug cheats. The first complete campaign supports a proven normal-race/job route and all central story branches; remaining original race/job variants (especially DEM's different progression) require their own evidence before claiming full parity.
+
+**Acceptance:** Completing the main story gives a reachable original ending, coherent progression and persistent completion state, no unclassified required blockers, no mandatory custom party, and a safe restart/retry path. All central branches are verified, while optional lore/variants remain clearly classified.
+
+### 7 — Complete main-story QA and release
+
+Run a new-character end-to-end playthrough through the ending; test supported choices/routes, relog at chapter boundaries, failed encounters, save rollback/migration, accurate reward accounting, original visual flow and English rendering. Measure progress against mapped required nodes with native evidence; published source tests alone are not a completion percentage. Close required gaps, record deliberate adaptations and optional/unsupported content explicitly.
+
+**Acceptance:** A stable, private offline main campaign with original narrative and ending, no stuck event/map/character, no network dependency or grind wall. See source and native evidence in PROGRESS and the checklist.
+
+### 8 — Custom four-person AI party (last planned feature phase)
+
+Only **after Phase 7**, investigate restoring the original 2016 Unit System as the native mechanism if compatible with the final client; reuse the existing ActorRegistry/PartyState. Prototype a persistent leader + companions, then four-person following/assist/heal, map/relog sync, native HUD, downed/revive, skills/roles/gear and optional lore-safe banter. Balance a verified campaign around that option rather than making the campaign depend on custom allies.
+
+**Acceptance:** The user can choose the party experience without breaking the completed solo story or invalidating saves. Native rendering/HUD, combat, following, warps/relog and recovery pass independently.
+
+### Optional backlog (outside the current main-story roadmap)
+
+Bonus narrative arcs, remaining race/job coverage, nonessential maps/dungeons, high-level repeat battles, full personal flying gardens/castles, crafting, partner collection, housing, fishing, cards, cash shop and other MMO systems are deferred unless a verified main-story dependency requires a bounded implementation. Do not automatically schedule these after the final planned party phase. Multiplayer and online services are out of scope.
 
 ## Solo balance targets
 
-Initial candidates (not implemented defaults): EXP ×3, drops ×2, gold ×2, quest rewards ×2. Tune once actual encounter and party data exist; keep configurable rates in one future file, do not extrapolate from fixtures. Disable progression cheats in ordinary play; `/godmode`, `/killall`, `/freebies` are development-only. Story progression must never require Possession, another human or an online service.
+Initial candidates (not implemented defaults): EXP ×3, drops ×2, gold ×2, quest rewards ×2. Tune against actual solo encounter and campaign data; revisit party balance only in Phase 8; keep configurable rates in one future file, do not extrapolate from fixtures. Disable progression cheats in ordinary play; `/godmode`, `/killall`, `/freebies` are development-only. Story progression must never require Possession, another human or an online service.

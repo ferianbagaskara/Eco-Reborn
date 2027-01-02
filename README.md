@@ -62,14 +62,14 @@ dialogue are still Japanese.
 ## Vision and roadmap
 
 Preserve ECO's original story and point-and-click feel as a private, fully offline single-player RPG. First establish the
-trusted native-client baseline and one playable canonical opening sequence. Immediately afterward prototype three AI
-companions alongside the protagonist; expand the story, essential dungeons, localized text and gameplay one tested
-slice at a time. Possession gameplay and online/co-op play are out of scope. Optional MMO features come later.
+trusted native-client baseline and one playable canonical opening sequence. Restore the complete final-era main campaign, essential dungeons and localized content one tested
+slice at a time. The persistent four-person AI party is the last planned feature, after the original ending and QA. Possession gameplay and online/co-op play are out of scope. Optional MMO features come later.
 
 - [PROGRESS.md](PROGRESS.md): verified current state, blocked items and next action
 - [PRD.md](PRD.md): current product requirements and sole roadmap
 - [DESIGN.md](DESIGN.md): architecture and implementation contract
 - [AGENTS.md](AGENTS.md): lean development workflow, security gates and reusable skills
+- [Story inventory](docs/STORY-INVENTORY.md): final-era source evidence, checkpoint index and local client-data audit
 
 The historical upstream [vision](VISION.md) and [restoration plan](offline/docs/RESTORATION-PLAN.md) are references,
 not the implementation order for this solo adaptation. Source/fixture tests do not prove native client playability.
