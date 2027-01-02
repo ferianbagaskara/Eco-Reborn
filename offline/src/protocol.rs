@@ -332,16 +332,10 @@ impl Connection {
                     return Err(invalid("event start requires an event ID"));
                 }
                 let event_id = u32::from_be_bytes(payload[..4].try_into().unwrap());
-                let map_id = self.character.as_ref().map(|c| c.map_id).unwrap_or(0);
-                let _ = self.simulation.begin_npc_event(event_id);
-                let packets = match self.dialogues.lookup(map_id, event_id) {
-                    Some(spec) => {
-                        crate::map::npc_dialogue(event_id, spec.title, spec.lines, spec.motion)?
-                    }
-                    None => crate::map::event_unavailable(event_id),
-                };
-                let _ = self.simulation.finish_npc_event(event_id);
-                self.send_packets(&packets)
+                self.handle_npc_event(event_id)
+            }
+            0x05f7 if self.role == ServerRole::Map && self.map_loaded => {
+                self.handle_npc_select(payload)
             }
             0x001f if self.role == ServerRole::Map && self.character.is_some() => {
                 let result = payload.first().copied().unwrap_or(0);
@@ -592,7 +586,10 @@ impl Connection {
             sp: v.sp,
             max_sp: v.max_sp,
         });
-        let replies = self.send_packets(&crate::map::bootstrap(&character)?)?;
+        let replies = self.send_packets(&crate::map::bootstrap_with_gold(
+            &character,
+            u64::from(snapshot.gold.unwrap_or(0)),
+        )?)?;
         self.simulation.enter_character(
             character.map_id,
             character.x,
@@ -614,14 +611,272 @@ impl Connection {
         if !payload.is_empty() {
             return Err(invalid("invalid map-loaded request"));
         }
-        let _character = self
-            .character
-            .as_ref()
-            .ok_or_else(|| invalid("map load before character entry"))?;
-        let reply = self.send_packets(&crate::map::loaded(crate::map::PLAYER_ACTOR_ID))?;
+        let (character_id, map_id) = {
+            let character = self
+                .character
+                .as_ref()
+                .ok_or_else(|| invalid("map load before character entry"))?;
+            (character.id, character.map_id)
+        };
+        let mut packets = crate::map::loaded(crate::map::PLAYER_ACTOR_ID);
+        if map_id == crate::sim::SYNTHETIC_TEST_QUEST_MAP_ID {
+            if let (Some(store), Some(account_id)) = (&self.store, self.account_id) {
+                let record = store.borrow().synthetic_quest(
+                    account_id,
+                    character_id,
+                    crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                )?;
+                if matches!(
+                    record.status,
+                    crate::store::SyntheticQuestStatus::Open
+                        | crate::store::SyntheticQuestStatus::Completed
+                ) {
+                    packets.push(synthetic_test_quest_activate_packet());
+                    packets.push(crate::map::quest_count_update([
+                        u32::from(record.progress),
+                        0,
+                        0,
+                    ]));
+                    packets.push(crate::map::quest_status_update(record.status as u8));
+                }
+            }
+        }
+        let reply = self.send_packets(&packets)?;
         self.map_loaded = true;
         event(Event::MapLoaded);
         Ok(reply)
+    }
+
+    fn handle_npc_event(&mut self, event_id: u32) -> io::Result<Option<Vec<u8>>> {
+        let (character_id, map_id) = self
+            .character
+            .as_ref()
+            .map(|c| (c.id, c.map_id))
+            .unwrap_or((0, 0));
+        let _ = self.simulation.begin_npc_event(event_id);
+        let mut stay_open = false;
+        let packets = if map_id == crate::sim::SYNTHETIC_TEST_QUEST_MAP_ID
+            && self.store.is_some()
+            && self.account_id.is_some()
+        {
+            let store = self.store.as_ref().unwrap();
+            let account_id = self.account_id.unwrap();
+            if event_id == crate::sim::SYNTHETIC_TEST_QUEST_GIVER_NPC {
+                let record = store.borrow().synthetic_quest(
+                    account_id,
+                    character_id,
+                    crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                )?;
+                match record.status {
+                    crate::store::SyntheticQuestStatus::None => {
+                        self.simulation.set_pending_choice(
+                            event_id,
+                            crate::sim::PendingChoiceKind::AcceptSyntheticQuest,
+                        );
+                        stay_open = true;
+                        crate::map::npc_dialogue_with_select(
+                            event_id,
+                            "Masha",
+                            &["Technical test room 20013003. Accept the synthetic check-in quest? Talk to Rebirth Test to complete it."],
+                            131,
+                            "Synthetic Test Quest",
+                            &["Accept quest", "Not now"],
+                            true,
+                        )?
+                    }
+                    crate::store::SyntheticQuestStatus::Open => crate::map::npc_dialogue(
+                        event_id,
+                        "Masha",
+                        &["Synthetic test quest in progress (0/1). Talk to Rebirth Test to complete the objective."],
+                        131,
+                    )?,
+                    crate::store::SyntheticQuestStatus::Completed => {
+                        self.simulation.set_pending_choice(
+                            event_id,
+                            crate::sim::PendingChoiceKind::ClaimSyntheticQuestReward,
+                        );
+                        stay_open = true;
+                        crate::map::npc_dialogue_with_select(
+                            event_id,
+                            "Masha",
+                            &["Synthetic test quest ready to turn in (1/1). Claim your one-time test reward (80 gold)?"],
+                            131,
+                            "Turn In Test Quest",
+                            &["Claim reward", "Later"],
+                            true,
+                        )?
+                    }
+                    crate::store::SyntheticQuestStatus::Rewarded => crate::map::npc_dialogue(
+                        event_id,
+                        "Masha",
+                        &["Synthetic test quest already completed and rewarded (1/1)."],
+                        131,
+                    )?,
+                }
+            } else if event_id == crate::sim::SYNTHETIC_TEST_QUEST_TARGET_NPC {
+                let record = store.borrow().synthetic_quest(
+                    account_id,
+                    character_id,
+                    crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                )?;
+                match record.status {
+                    crate::store::SyntheticQuestStatus::Open => {
+                        let _ = store.borrow_mut().complete_synthetic_quest_objective(
+                            account_id,
+                            character_id,
+                            crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                        )?;
+                        let mut out = vec![
+                            crate::map::quest_count_update([1, 0, 0]),
+                            crate::map::quest_status_update(
+                                crate::store::SyntheticQuestStatus::Completed as u8,
+                            ),
+                        ];
+                        out.extend(crate::map::npc_dialogue(
+                            event_id,
+                            "Rebirth Test",
+                            &["Synthetic test objective complete (1/1)! Return to Masha to claim your reward."],
+                            131,
+                        )?);
+                        out
+                    }
+                    crate::store::SyntheticQuestStatus::Completed => crate::map::npc_dialogue(
+                        event_id,
+                        "Rebirth Test",
+                        &["Objective already complete (1/1). Return to Masha to claim your reward."],
+                        131,
+                    )?,
+                    crate::store::SyntheticQuestStatus::None
+                    | crate::store::SyntheticQuestStatus::Rewarded => {
+                        match self.dialogues.lookup(map_id, event_id) {
+                            Some(spec) => crate::map::npc_dialogue(
+                                event_id,
+                                spec.title,
+                                spec.lines,
+                                spec.motion,
+                            )?,
+                            None => crate::map::event_unavailable(event_id),
+                        }
+                    }
+                }
+            } else {
+                match self.dialogues.lookup(map_id, event_id) {
+                    Some(spec) => {
+                        crate::map::npc_dialogue(event_id, spec.title, spec.lines, spec.motion)?
+                    }
+                    None => crate::map::event_unavailable(event_id),
+                }
+            }
+        } else {
+            match self.dialogues.lookup(map_id, event_id) {
+                Some(spec) => {
+                    crate::map::npc_dialogue(event_id, spec.title, spec.lines, spec.motion)?
+                }
+                None => crate::map::event_unavailable(event_id),
+            }
+        };
+        if !stay_open {
+            let _ = self.simulation.finish_npc_event(event_id);
+        }
+        self.send_packets(&packets)
+    }
+
+    fn handle_npc_select(&mut self, payload: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let selection = *payload
+            .first()
+            .ok_or_else(|| invalid("NPC select reply requires a selection byte"))?;
+        let Some(pending) = self.simulation.take_pending_choice() else {
+            return Ok(None);
+        };
+        let (Some(store), Some(account_id), Some(character_id)) = (
+            &self.store,
+            self.account_id,
+            self.character.as_ref().map(|c| c.id),
+        ) else {
+            let _ = self.simulation.finish_npc_event(pending.event_id);
+            return Ok(None);
+        };
+        let packets = match pending.kind {
+            crate::sim::PendingChoiceKind::AcceptSyntheticQuest => {
+                if selection == 1 {
+                    let _ = store.borrow_mut().accept_synthetic_quest(
+                        account_id,
+                        character_id,
+                        crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                    )?;
+                    let mut out = vec![
+                        synthetic_test_quest_activate_packet(),
+                        crate::map::quest_count_update([0, 0, 0]),
+                        crate::map::quest_status_update(
+                            crate::store::SyntheticQuestStatus::Open as u8,
+                        ),
+                    ];
+                    out.extend(crate::map::npc_dialogue_followup_and_close(
+                        pending.event_id,
+                        "Masha",
+                        &["Quest accepted (0/1). Talk to Rebirth Test to advance progress."],
+                        131,
+                    )?);
+                    out
+                } else {
+                    crate::map::npc_dialogue_followup_and_close(
+                        pending.event_id,
+                        "Masha",
+                        &["Maybe next time."],
+                        131,
+                    )?
+                }
+            }
+            crate::sim::PendingChoiceKind::ClaimSyntheticQuestReward => {
+                if selection == 1 {
+                    match store.borrow_mut().claim_synthetic_quest_reward(
+                        account_id,
+                        character_id,
+                        crate::sim::SYNTHETIC_TEST_QUEST_ID,
+                        crate::sim::SYNTHETIC_TEST_QUEST_GOLD_REWARD,
+                    ) {
+                        Ok(new_gold) => {
+                            if let Some(snapshot) = self.snapshot.as_mut() {
+                                snapshot.gold = Some(new_gold);
+                            }
+                            let msg = format!(
+                                "Quest complete! Received {} gold (total: {new_gold} gold).",
+                                crate::sim::SYNTHETIC_TEST_QUEST_GOLD_REWARD
+                            );
+                            let mut out = vec![
+                                crate::map::quest_delete(),
+                                crate::map::player_gold(u64::from(new_gold)),
+                            ];
+                            out.extend(crate::map::npc_dialogue_followup_and_close(
+                                pending.event_id,
+                                "Masha",
+                                &[&msg],
+                                131,
+                            )?);
+                            out
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                            crate::map::npc_dialogue_followup_and_close(
+                                pending.event_id,
+                                "Masha",
+                                &["Reward already claimed."],
+                                131,
+                            )?
+                        }
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    crate::map::npc_dialogue_followup_and_close(
+                        pending.event_id,
+                        "Masha",
+                        &["Come back when you are ready to claim your reward."],
+                        131,
+                    )?
+                }
+            }
+        };
+        let _ = self.simulation.finish_npc_event(pending.event_id);
+        self.send_packets(&packets)
     }
 
     fn move_player(&mut self, payload: &[u8]) -> io::Result<Option<Vec<u8>>> {
@@ -1185,6 +1440,21 @@ pub(super) fn make_packet(opcode: u16, payload: &[u8]) -> Vec<u8> {
     packet.extend_from_slice(&opcode.to_be_bytes());
     packet.extend_from_slice(payload);
     packet
+}
+
+fn synthetic_test_quest_activate_packet() -> Vec<u8> {
+    crate::map::quest_activate(
+        crate::sim::SYNTHETIC_TEST_QUEST_ID,
+        [crate::sim::SYNTHETIC_TEST_QUEST_MAP_ID, 0, 0],
+        4, // SPECIAL (synthetic check-in quest)
+        [crate::sim::SYNTHETIC_TEST_QUEST_TARGET_NPC, 0, 0],
+        [0, 0, 0],
+        [1, 0, 0],
+        0,
+        0,
+        0,
+        crate::sim::SYNTHETIC_TEST_QUEST_GOLD_REWARD,
+    )
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -2330,14 +2600,31 @@ mod tests {
         req_masha.extend_from_slice(&0u16.to_be_bytes());
         assert_eq!(
             exchange(&mut connection, &key, 0x05e6, &req_masha).unwrap(),
-            crate::map::npc_dialogue(
+            crate::map::npc_dialogue_with_select(
                 11_000_153,
                 "Masha",
-                &["Technical test room 20013003. Masha dialogue test active."],
-                131
+                &["Technical test room 20013003. Accept the synthetic check-in quest? Talk to Rebirth Test to complete it."],
+                131,
+                "Synthetic Test Quest",
+                &["Accept quest", "Not now"],
+                true,
             )
             .unwrap()
         );
+        assert_eq!(connection.simulation().active_event(), Some(11_000_153));
+        assert!(connection.simulation().pending_choice().is_some());
+        assert_eq!(
+            exchange(&mut connection, &key, 0x05f7, &[2]).unwrap(),
+            crate::map::npc_dialogue_followup_and_close(
+                11_000_153,
+                "Masha",
+                &["Maybe next time."],
+                131,
+            )
+            .unwrap()
+        );
+        assert_eq!(connection.simulation().active_event(), None);
+        assert_eq!(connection.simulation().pending_choice(), None);
         assert_eq!(connection.simulation().completed_events(), 2);
 
         // Unknown/unscripted event ID (90000000) keeps exact unavailable fallback.
@@ -2360,5 +2647,164 @@ mod tests {
         connection.clear_session();
         assert_eq!(connection.simulation().active_event(), None);
         assert_eq!(connection.simulation().completed_events(), 0);
+    }
+
+    #[test]
+    fn synthetic_quest_lifecycle_persists_hydrates_and_rewards_once() {
+        let store = Rc::new(RefCell::new(Store::in_memory().unwrap()));
+        let ch = map_test_character(&store);
+        let login_map = |store: &Rc<RefCell<Store>>| {
+            let mut conn = Connection::new();
+            conn.store = Some(Rc::clone(store));
+            conn.role = ServerRole::Map;
+            conn.maps = Some(test_maps());
+            let key = [0x42u8; 16];
+            conn.phase = Phase::Ready;
+            conn.aes_key = Some(key);
+            let init = exchange(&mut conn, &key, 0x000a, &[1, 2]).unwrap();
+            let front = u32::from_be_bytes(init[2][4..8].try_into().unwrap());
+            let back = u32::from_be_bytes(init[2][8..12].try_into().unwrap());
+            let hash = salted_password_hash(front, "96e79218965eb72c92a549dd5a330112", back);
+            exchange(&mut conn, &key, 0x0010, &login_payload("test", &hash)).unwrap();
+            exchange(&mut conn, &key, 0x01fd, &[0, 0, 0, 0, 0, 0]).unwrap();
+            let loaded = exchange(&mut conn, &key, 0x11fe, &[]).unwrap();
+            (conn, key, loaded)
+        };
+        let opcodes = |pkts: &[Vec<u8>]| {
+            pkts.iter()
+                .map(|p| u16::from_be_bytes([p[2], p[3]]))
+                .collect::<Vec<_>>()
+        };
+
+        let (mut conn, key, loaded) = login_map(&store);
+        assert_eq!(opcodes(&loaded), [0x1239]);
+
+        // Stray 0x05f7 with no pending choice is a safe no-op; empty payload errors.
+        assert_eq!(exchange(&mut conn, &key, 0x05f7, &[1]).unwrap(), Vec::<Vec<u8>>::new());
+        assert!(exchange(&mut conn, &key, 0x05f7, &[]).is_err());
+
+        // Cancel (0) leaves quest None.
+        let masha = [11_000_153u32.to_be_bytes().as_slice(), &[0, 0]].concat();
+        let rebirth = [11_001_738u32.to_be_bytes().as_slice(), &[0, 0]].concat();
+        assert_eq!(
+            opcodes(&exchange(&mut conn, &key, 0x05e6, &masha).unwrap()),
+            [0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05f6]
+        );
+        assert_eq!(
+            opcodes(&exchange(&mut conn, &key, 0x05f7, &[0]).unwrap()),
+            [0x03f7, 0x03f8, 0x03fa, 0x05dd]
+        );
+        assert_eq!(
+            store
+                .borrow()
+                .synthetic_quest(1, ch.id, 10_000_001)
+                .unwrap()
+                .status,
+            crate::store::SyntheticQuestStatus::None
+        );
+
+        // Accept (1) activates quest in DB and client Quest window.
+        exchange(&mut conn, &key, 0x05e6, &masha).unwrap();
+        let accepted = exchange(&mut conn, &key, 0x05f7, &[1]).unwrap();
+        assert_eq!(
+            opcodes(&accepted),
+            [0x1969, 0x1973, 0x1987, 0x03f7, 0x03f8, 0x03fa, 0x05dd]
+        );
+        assert_eq!(
+            store
+                .borrow()
+                .synthetic_quest(1, ch.id, 10_000_001)
+                .unwrap()
+                .status,
+            crate::store::SyntheticQuestStatus::Open
+        );
+
+        // Relog while Open hydrates Quest window.
+        drop(conn);
+        let (mut conn, key, loaded_open) = login_map(&store);
+        assert_eq!(opcodes(&loaded_open), [0x1239, 0x1969, 0x1973, 0x1987]);
+        assert_eq!(&loaded_open[2][4..], &[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&loaded_open[3][4..], &[1]);
+
+        // Advance progress at Rebirth Test.
+        let progressed = exchange(&mut conn, &key, 0x05e6, &rebirth).unwrap();
+        assert_eq!(
+            opcodes(&progressed),
+            [0x1973, 0x1987, 0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05dd]
+        );
+        assert_eq!(&progressed[0][4..], &[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&progressed[1][4..], &[2]);
+
+        // Relog while Completed hydrates 1/1 status 2.
+        drop(conn);
+        let (mut conn, key, loaded_done) = login_map(&store);
+        assert_eq!(opcodes(&loaded_done), [0x1239, 0x1969, 0x1973, 0x1987]);
+        assert_eq!(&loaded_done[2][4..], &[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&loaded_done[3][4..], &[2]);
+
+        // Defer turn-in keeps Completed and 0 gold.
+        assert_eq!(
+            opcodes(&exchange(&mut conn, &key, 0x05e6, &masha).unwrap()),
+            [0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05f6]
+        );
+        exchange(&mut conn, &key, 0x05f7, &[2]).unwrap();
+        assert_eq!(
+            store.borrow().character_snapshot(1, ch.id).unwrap().gold,
+            None
+        );
+
+        // Claim reward grants 80 gold exactly once, sends 0x09ec live gold update, and deletes active quest.
+        exchange(&mut conn, &key, 0x05e6, &masha).unwrap();
+        let claimed = exchange(&mut conn, &key, 0x05f7, &[1]).unwrap();
+        assert_eq!(
+            opcodes(&claimed),
+            [0x198c, 0x09ec, 0x03f7, 0x03f8, 0x03fa, 0x05dd]
+        );
+        assert_eq!(&claimed[1][4..], &80u64.to_be_bytes());
+        assert_eq!(
+            store.borrow().character_snapshot(1, ch.id).unwrap().gold,
+            Some(80)
+        );
+        assert_eq!(conn.snapshot.as_ref().unwrap().gold, Some(80));
+
+        // Repeat Masha click does not re-offer choice menu or grant gold again.
+        let repeat = exchange(&mut conn, &key, 0x05e6, &masha).unwrap();
+        assert_eq!(
+            opcodes(&repeat),
+            [0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05dd]
+        );
+        assert_eq!(
+            store.borrow().character_snapshot(1, ch.id).unwrap().gold,
+            Some(80)
+        );
+
+        // Relog after Rewarded does not re-activate quest and hydrates 80 gold into 0x01ff.
+        drop(conn);
+        let mut conn_after = Connection::new();
+        conn_after.store = Some(Rc::clone(&store));
+        conn_after.role = ServerRole::Map;
+        conn_after.maps = Some(test_maps());
+        conn_after.phase = Phase::Ready;
+        conn_after.aes_key = Some(key);
+        let init_after = exchange(&mut conn_after, &key, 0x000a, &[1, 2]).unwrap();
+        let f_after = u32::from_be_bytes(init_after[2][4..8].try_into().unwrap());
+        let b_after = u32::from_be_bytes(init_after[2][8..12].try_into().unwrap());
+        let h_after = salted_password_hash(f_after, "96e79218965eb72c92a549dd5a330112", b_after);
+        exchange(&mut conn_after, &key, 0x0010, &login_payload("test", &h_after)).unwrap();
+        let enter_after = exchange(&mut conn_after, &key, 0x01fd, &[0, 0, 0, 0, 0, 0]).unwrap();
+        let actor_after = enter_after
+            .iter()
+            .find(|p| u16::from_be_bytes([p[2], p[3]]) == 0x01ff)
+            .unwrap();
+        assert!(
+            actor_after[4..].windows(13).any(|w| w[..5] == [0xff, 0xff, 0xff, 0xff, 0xff] && w[5..] == 80u64.to_be_bytes()),
+            "0x01ff bootstrap must carry persisted gold=80 after HyouiTarget/HyouiPart"
+        );
+        let loaded_after = exchange(&mut conn_after, &key, 0x11fe, &[]).unwrap();
+        assert_eq!(opcodes(&loaded_after), [0x1239]);
+        assert_eq!(
+            store.borrow().character_snapshot(1, ch.id).unwrap().gold,
+            Some(80)
+        );
     }
 }

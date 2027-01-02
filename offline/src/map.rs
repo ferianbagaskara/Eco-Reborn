@@ -15,9 +15,14 @@ use std::io;
 // TODO: one player per map view; replace with a shared actor registry before co-op/multiple players.
 pub(crate) const PLAYER_ACTOR_ID: u32 = 16;
 
+#[cfg(test)]
 pub fn bootstrap(character: &Character) -> io::Result<Vec<Vec<u8>>> {
+    bootstrap_with_gold(character, 0)
+}
+
+pub fn bootstrap_with_gold(character: &Character, gold: u64) -> io::Result<Vec<Vec<u8>>> {
     let stats = initial_stats(character.race)?;
-    let actor = actor_packet(character, &stats, PLAYER_ACTOR_ID);
+    let actor = actor_packet(character, &stats, PLAYER_ACTOR_ID, gold);
     let mut packets = Vec::with_capacity(14);
 
     // ChangeMap(01FD, MapMove=0) startup notifications, in source order.
@@ -131,6 +136,12 @@ pub fn player_exp(exp_fill: u32, job_exp_fill: u32, exp: u64, job_exp: u64) -> V
     packet(0x0235, &data)
 }
 
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_PLAYER_GOLD_UPDATE` (`0x09ec`, verified at
+/// `0x82bfb3` -> `0x40e217` -> `0x85e240`): carried gold as `u64 BE`.
+pub fn player_gold(gold: u64) -> Vec<u8> {
+    packet(0x09ec, &gold.to_be_bytes())
+}
+
 pub fn logout(result: u8) -> Vec<u8> {
     packet(0x0020, &[result])
 }
@@ -194,6 +205,186 @@ pub fn npc_dialogue(
 pub fn event_unavailable(event_id: u32) -> Vec<Vec<u8>> {
     npc_dialogue(event_id, "", &["This isn't available offline yet."], 131)
         .expect("static unavailable notice fits tstr")
+}
+
+/// 2017 `eco.exe` v1.239.0.1 NPC dialogue + choice menu (`0x05f6`, verified at
+/// `0x8279f0` -> `0x820fb0`). Deliberately omits `0x05dd` so the event stays
+/// open until the client replies with `C>S 0x05f7` (`u8`: `result_indices[i] + 1`
+/// for the clicked option, or `0` on cancel/timeout).
+pub fn npc_dialogue_with_select(
+    event_id: u32,
+    title: &str,
+    lines: &[&str],
+    motion: u16,
+    select_title: &str,
+    options: &[&str],
+    can_cancel: bool,
+) -> io::Result<Vec<Vec<u8>>> {
+    if lines.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC dialogue requires at least one line",
+        ));
+    }
+    if title.bytes().any(|b| b == 0) || title.len() > 47 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC dialogue title must be <= 47 bytes without NUL",
+        ));
+    }
+    if select_title.bytes().any(|b| b == 0) || select_title.len() > 255 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC select title must be <= 255 bytes without NUL",
+        ));
+    }
+    if options.is_empty() || options.len() > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC select requires 1..=64 options",
+        ));
+    }
+    let mut current = event_id.to_be_bytes().to_vec();
+    current.extend_from_slice(&[0; 4]);
+    let mut packets = Vec::with_capacity(lines.len() + 6);
+    packets.push(packet(0x05dc, &[]));
+    packets.push(packet(0x05e7, &current));
+    packets.push(packet(0x05e8, &current));
+    packets.push(packet(0x03f7, &[]));
+    for line in lines {
+        if line.bytes().any(|b| b == 0) || line.len() > 251 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NPC dialogue line must be <= 251 bytes without NUL",
+            ));
+        }
+        let mut message = event_id.to_be_bytes().to_vec();
+        put_u16(&mut message, 1);
+        put_tstr(&mut message, line);
+        put_u16(&mut message, motion);
+        put_tstr(&mut message, title);
+        put_u32(&mut message, 0);
+        packets.push(packet(0x03f8, &message));
+    }
+    packets.push(packet(0x03fa, &[]));
+
+    // 0x05f6: title(tstr), result_indices(raw len-prefixed bytes 0..N),
+    // options(tstr_arr via 0x40e784, each <= 95 bytes), confirm(tstr),
+    // can_cancel(u8), timeout_secs(u32 BE).
+    let mut select = Vec::with_capacity(64);
+    put_tstr(&mut select, select_title);
+    select.push(options.len() as u8);
+    for i in 0..options.len() {
+        select.push(i as u8);
+    }
+    select.push(options.len() as u8);
+    for option in options {
+        let bytes = option.as_bytes();
+        if bytes.iter().any(|b| *b == 0) || bytes.len() > 95 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NPC select option must be <= 95 bytes without NUL",
+            ));
+        }
+        select.push(bytes.len() as u8);
+        select.extend_from_slice(bytes);
+    }
+    put_tstr(&mut select, "");
+    select.push(u8::from(can_cancel));
+    put_u32(&mut select, 0);
+    packets.push(packet(0x05f6, &select));
+    Ok(packets)
+}
+
+/// Sends follow-up NPC dialogue lines and closes an already-open choice-menu
+/// event (`0x03f7`, `0x03f8`..., `0x03fa`, `0x05dd`).
+pub fn npc_dialogue_followup_and_close(
+    event_id: u32,
+    title: &str,
+    lines: &[&str],
+    motion: u16,
+) -> io::Result<Vec<Vec<u8>>> {
+    if lines.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC dialogue requires at least one line",
+        ));
+    }
+    if title.bytes().any(|b| b == 0) || title.len() > 47 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NPC dialogue title must be <= 47 bytes without NUL",
+        ));
+    }
+    let mut packets = Vec::with_capacity(lines.len() + 3);
+    packets.push(packet(0x03f7, &[]));
+    for line in lines {
+        if line.bytes().any(|b| b == 0) || line.len() > 251 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NPC dialogue line must be <= 251 bytes without NUL",
+            ));
+        }
+        let mut message = event_id.to_be_bytes().to_vec();
+        put_u16(&mut message, 1);
+        put_tstr(&mut message, line);
+        put_u16(&mut message, motion);
+        put_tstr(&mut message, title);
+        put_u32(&mut message, 0);
+        packets.push(packet(0x03f8, &message));
+    }
+    packets.push(packet(0x03fa, &[]));
+    packets.push(packet(0x05dd, &[]));
+    Ok(packets)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_QUEST_ACTIVATE` (`0x1969`, verified at
+/// `0x831e74` -> `0x865a50`).
+#[allow(clippy::too_many_arguments)]
+pub fn quest_activate(
+    quest_id: u32,
+    map_ids: [u32; 3],
+    quest_type: u8,
+    npc_ids: [u32; 3],
+    object_ids: [u32; 3],
+    target_counts: [u32; 3],
+    time_limit: u32,
+    exp: u64,
+    jexp: u64,
+    gold: u32,
+) -> Vec<u8> {
+    let mut data = Vec::with_capacity(81);
+    put_u32(&mut data, quest_id);
+    put_u32_array(&mut data, &map_ids);
+    data.push(quest_type);
+    put_u32_array(&mut data, &npc_ids);
+    put_u32_array(&mut data, &object_ids);
+    put_u32_array(&mut data, &target_counts);
+    put_u32(&mut data, time_limit);
+    put_u64(&mut data, exp);
+    put_u64(&mut data, jexp);
+    put_u32(&mut data, gold);
+    packet(0x1969, &data)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_QUEST_COUNT_UPDATE` (`0x1973`, verified at
+/// `0x8320eb` -> `0x865b90`).
+pub fn quest_count_update(counts: [u32; 3]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(13);
+    put_u32_array(&mut data, &counts);
+    packet(0x1973, &data)
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_QUEST_STATUS_UPDATE` (`0x1987`, verified at
+/// `0x832259` -> `0x865bf0`): `1`=Open, `2`=Completed, `3`=Failed.
+pub fn quest_status_update(status: u8) -> Vec<u8> {
+    packet(0x1987, &[status])
+}
+
+/// 2017 `eco.exe` v1.239.0.1 `SSMG_QUEST_DELETE` (`0x198c`, verified at
+/// `0x8322a2` -> `0x865920`).
+pub fn quest_delete() -> Vec<u8> {
+    packet(0x198c, &[])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,7 +461,7 @@ pub(crate) fn starter_appearance(race: u8, sex: u8) -> [u32; 14] {
     slots
 }
 
-fn actor_packet(character: &Character, stats: &InitialStats, actor_id: u32) -> Vec<u8> {
+fn actor_packet(character: &Character, stats: &InitialStats, actor_id: u32, gold: u64) -> Vec<u8> {
     let mut data = Vec::with_capacity(320);
     // CharaInfo fields follow MapServer/Packets/CharaInfo.cs; the 0x01ff tail
     // below follows the current client's reader where its order differs.
@@ -311,7 +502,7 @@ fn actor_packet(character: &Character, stats: &InitialStats, actor_id: u32) -> V
     put_u16_array(&mut data, &[]); // Unknown4
     put_u32(&mut data, u32::MAX); // HyouiTarget
     data.push(255); // HyouiPart
-    put_u64(&mut data, 0); // Gold
+    put_u64(&mut data, gold); // Gold
     put_u64(&mut data, 0); // Unknown6
     data.push(0); // Unknown7
     put_u32_array(
@@ -536,7 +727,12 @@ mod tests {
 
     #[test]
     fn actor_packet_uses_source_field_order_counts_and_endianness() {
-        let actor = actor_packet(&character(0), &initial_stats(0).unwrap(), PLAYER_ACTOR_ID);
+        let actor = actor_packet(
+            &character(0),
+            &initial_stats(0).unwrap(),
+            PLAYER_ACTOR_ID,
+            0,
+        );
         assert_eq!(u16::from_be_bytes([actor[2], actor[3]]), 0x01ff);
         assert_eq!(&actor[4..8], &PLAYER_ACTOR_ID.to_be_bytes()); // ServerCharaID
         assert_eq!(&actor[8..12], &0x0102_0304u32.to_be_bytes()); // CharaID
@@ -569,6 +765,7 @@ mod tests {
                 &actor_character,
                 &initial_stats(0).unwrap(),
                 PLAYER_ACTOR_ID,
+                0,
             );
             let mut cursor = PacketCursor {
                 bytes: &actor[4..], // skip packet length and opcode
@@ -795,5 +992,113 @@ mod tests {
             loaded(PLAYER_ACTOR_ID),
             vec![packet(0x1239, &[0, 0, 0, 16, 1, 164])]
         );
+    }
+
+    #[test]
+    fn npc_dialogue_with_select_matches_2017_wire_layout_and_leaves_event_open() {
+        let replies = npc_dialogue_with_select(
+            11_000_153,
+            "Masha",
+            &["Accept?"],
+            131,
+            "Test Quest",
+            &["Accept quest", "Not now"],
+            true,
+        )
+        .unwrap();
+        let opcodes = replies
+            .iter()
+            .map(|p| u16::from_be_bytes([p[2], p[3]]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            opcodes,
+            [0x05dc, 0x05e7, 0x05e8, 0x03f7, 0x03f8, 0x03fa, 0x05f6],
+            "must omit 0x05dd while awaiting client 0x05f7 choice"
+        );
+        let select = &replies[6][4..];
+        let mut expected = Vec::new();
+        expected.push(b"Test Quest".len() as u8 + 1);
+        expected.extend_from_slice(b"Test Quest\0");
+        expected.extend_from_slice(&[2, 0, 1]); // raw result_indices
+        expected.push(2); // option count
+        expected.push(b"Accept quest".len() as u8);
+        expected.extend_from_slice(b"Accept quest");
+        expected.push(b"Not now".len() as u8);
+        expected.extend_from_slice(b"Not now");
+        expected.extend_from_slice(&[1, 0]); // empty confirm tstr
+        expected.push(1); // can_cancel
+        expected.extend_from_slice(&0u32.to_be_bytes()); // timeout_secs
+        assert_eq!(select, expected.as_slice());
+
+        assert!(npc_dialogue_with_select(1, "M", &["Hi"], 131, "T", &[], true).is_err());
+        assert!(npc_dialogue_with_select(1, "M", &["Hi"], 131, "T", &["bad\0opt"], true).is_err());
+        let long_opt = "x".repeat(96);
+        assert!(npc_dialogue_with_select(1, "M", &["Hi"], 131, "T", &[&long_opt], true).is_err());
+        let too_many = vec!["a"; 65];
+        assert!(npc_dialogue_with_select(1, "M", &["Hi"], 131, "T", &too_many, true).is_err());
+    }
+
+    #[test]
+    fn quest_window_packets_match_2017_wire_layout() {
+        let activate = quest_activate(
+            10_000_001,
+            [20_013_003, 0, 0],
+            4,
+            [11_001_738, 0, 0],
+            [0, 0, 0],
+            [1, 0, 0],
+            0,
+            0,
+            0,
+            80,
+        );
+        assert_eq!(u16::from_be_bytes([activate[2], activate[3]]), 0x1969);
+        assert_eq!(activate.len() - 4, 81);
+        assert_eq!(&activate[4..8], &10_000_001u32.to_be_bytes());
+        assert_eq!(activate[8], 3);
+        assert_eq!(&activate[9..13], &20_013_003u32.to_be_bytes());
+        assert_eq!(activate[21], 4);
+        assert_eq!(activate[22], 3);
+        assert_eq!(&activate[23..27], &11_001_738u32.to_be_bytes());
+        assert_eq!(activate[48], 3);
+        assert_eq!(&activate[49..53], &1u32.to_be_bytes());
+        assert_eq!(&activate[61..65], &0u32.to_be_bytes());
+        assert_eq!(&activate[65..73], &0u64.to_be_bytes());
+        assert_eq!(&activate[73..81], &0u64.to_be_bytes());
+        assert_eq!(&activate[81..85], &80u32.to_be_bytes());
+
+        assert_eq!(
+            quest_count_update([1, 0, 0]),
+            packet(0x1973, &[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(quest_status_update(2), packet(0x1987, &[2]));
+        assert_eq!(quest_delete(), packet(0x198c, &[]));
+    }
+
+    #[test]
+    fn player_gold_and_bootstrap_with_gold_encode_carried_gold() {
+        assert_eq!(player_gold(80), packet(0x09ec, &80u64.to_be_bytes()));
+
+        let ch = character(0);
+        let packets = bootstrap_with_gold(&ch, 80).unwrap();
+        let actor = packets
+            .iter()
+            .find(|p| u16::from_be_bytes([p[2], p[3]]) == 0x01ff)
+            .unwrap();
+        let mut cursor = PacketCursor {
+            bytes: &actor[4..],
+            offset: 0,
+        };
+        cursor.take(12); // ServerCharaID, CharaID, Unk1
+        cursor.take(1); // Unk
+        let name_len = cursor.u8() as usize;
+        cursor.take(name_len);
+        cursor.take(3 + 2 + 1 + 2 + 1 + 2 + 4 + 4 + 3 + 32 + 2);
+        for _ in 0..3 {
+            cursor.skip_u16_array();
+        }
+        cursor.skip_u8_array();
+        cursor.take(4 + 1); // HyouiTarget, HyouiPart
+        assert_eq!(cursor.take(8), &80u64.to_be_bytes());
     }
 }
